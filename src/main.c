@@ -118,7 +118,13 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 		// ignore
 	} else if (MATCH("CONFIG", "bDEBUG")) {
 		// ignore
+	} else if (MATCH("CONFIG", "FONT")) {
+		// ignore
 	// [FILE]
+	} else if (MATCH("FILE", "bCDROM")) {
+		// ignore
+	} else if (MATCH("FILE", "ARCVOICENAME0")) {
+		// ignore
 	} else if (MATCH("FILE", "bARCBG")) {
 		config->file.bg.arc = atoi(value);
 	} else if (MATCH("FILE", "bARCMES")) {
@@ -558,6 +564,7 @@ static bool detect_game_structurally(const char *ini_name)
 
 struct ini_probe {
 	bool has_ai5_key;
+	bool is_mmo_2006;
 	char mes_arc[256];
 };
 
@@ -571,6 +578,17 @@ static int ini_probe_handler(void *user, const char *section, const char *name, 
 		p->has_ai5_key = true;
 	} else if (!strcasecmp(section, "ENV") && !strcasecmp(name, "KETTEI")) {
 		p->has_ai5_key = true;
+	} else if (!strcasecmp(section, "ARC")) {
+		if (!strcasecmp(name, "ArcMesName")) {
+			p->has_ai5_key = true;
+			snprintf(p->mes_arc, sizeof(p->mes_arc), "%s", value);
+		} else if (!strcasecmp(name, "ArcBgName")) {
+			p->has_ai5_key = true;
+			size_t vlen = strlen(value);
+			if (vlen >= 7 && !strcasecmp(value + vlen - 7, "mmo.arc")) {
+				p->is_mmo_2006 = true;
+			}
+		}
 	}
 	return 1;
 }
@@ -665,7 +683,48 @@ static char *discover_game_ini(void)
 		free(first_ini);
 		return base_ini;
 	}
-	return first_ini;
+	if (first_ini) {
+		return first_ini;
+	}
+
+	/* Fallback: scan one level of subdirectories (e.g., nested ELFIMAGE/AI5WIN.INI). */
+	DIR *root_d = opendir(".");
+	if (!root_d)
+		return NULL;
+	char *nested_ini = NULL;
+	bool saw_mmo_2006 = false;
+	while ((ent = readdir(root_d)) != NULL && !nested_ini) {
+		if (ent->d_name[0] == '.')
+			continue;
+		DIR *sub = opendir(ent->d_name);
+		if (!sub)
+			continue;
+		struct dirent *sub_ent;
+		while ((sub_ent = readdir(sub)) != NULL) {
+			const char *sname = sub_ent->d_name;
+			size_t slen = strlen(sname);
+			if (slen < 5 || strcasecmp(sname + slen - 4, ".ini"))
+				continue;
+			char candidate[512];
+			snprintf(candidate, sizeof(candidate), "%s/%s", ent->d_name, sname);
+			struct ini_probe pr;
+			if (!probe_ini_file(candidate, &pr))
+				continue;
+			if (pr.is_mmo_2006) {
+				saw_mmo_2006 = true;
+				break;
+			}
+			nested_ini = xstrdup(candidate);
+			break;
+		}
+		closedir(sub);
+	}
+	closedir(root_d);
+	if (saw_mmo_2006) {
+		free(nested_ini);
+		sys_error("Unsupported AI5WIN 2006 (.MMO) engine variant");
+	}
+	return nested_ini;
 }
 
 enum {

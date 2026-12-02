@@ -58,6 +58,8 @@ static bool controller_ltrigger_mapped_explicitly = false;
 static bool controller_rtrigger_mapped_explicitly = false;
 
 static uint32_t key_down_timestamp[INPUT_NR_INPUTS] = {0};
+static uint32_t key_latched_timestamp[INPUT_NR_INPUTS] = {0};
+static bool key_latched[INPUT_NR_INPUTS] = {0};
 static bool key_down[INPUT_NR_INPUTS] = {0};
 
 uint32_t cursor_swap_event = 0;
@@ -197,8 +199,13 @@ void input_key_event(enum input_event_type type, bool down)
 		return;
 	assert(type >= 0 && type < INPUT_NR_INPUTS);
 	key_down[type] = down;
-	if (down)
-		key_down_timestamp[type] = SDL_GetTicks();
+	if (down) {
+		uint32_t now = SDL_GetTicks();
+		if (now == 0) now = 1;
+		key_down_timestamp[type] = now;
+		key_latched[type] = true;
+		key_latched_timestamp[type] = now;
+	}
 }
 
 static void key_event(SDL_KeyboardEvent *ev, bool down)
@@ -222,8 +229,13 @@ static void mouse_event(SDL_MouseButtonEvent *ev, bool down)
 	if (type == INPUT_NONE)
 		return;
 	key_down[type] = down;
-	if (down)
-		key_down_timestamp[type] = SDL_GetTicks();
+	if (down) {
+		uint32_t now = SDL_GetTicks();
+		if (now == 0) now = 1;
+		key_down_timestamp[type] = now;
+		key_latched[type] = true;
+		key_latched_timestamp[type] = now;
+	}
 }
 
 static void controller_button_event(SDL_ControllerButtonEvent *ev)
@@ -233,8 +245,13 @@ static void controller_button_event(SDL_ControllerButtonEvent *ev)
 	if (type == INPUT_NONE)
 		return;
 	key_down[type] = down;
-	if (down)
-		key_down_timestamp[type] = SDL_GetTicks();
+	if (down) {
+		uint32_t now = SDL_GetTicks();
+		if (now == 0) now = 1;
+		key_down_timestamp[type] = now;
+		key_latched[type] = true;
+		key_latched_timestamp[type] = now;
+	}
 }
 
 static vm_timer_t controller_poll_timer = 0;
@@ -334,16 +351,18 @@ void handle_events(void)
 	if (gp_latched) {
 		uint32_t now = SDL_GetTicks();
 		if (now == 0) now = 1;
-		if (gp_latched & 0x01u) key_down_timestamp[INPUT_UP] = now;
-		if (gp_latched & 0x02u) key_down_timestamp[INPUT_DOWN] = now;
-		if (gp_latched & 0x04u) key_down_timestamp[INPUT_LEFT] = now;
-		if (gp_latched & 0x08u) key_down_timestamp[INPUT_RIGHT] = now;
-		if (gp_latched & 0x10u) key_down_timestamp[INPUT_ACTIVATE] = now;
-		if (gp_latched & 0x20u) key_down_timestamp[INPUT_CANCEL] = now;
-		if (gp_latched & 0x40u) key_down_timestamp[INPUT_CTRL] = now;
-		if (gp_latched & 0x80u) key_down_timestamp[INPUT_SPACE] = now;
-		if (gp_latched & 0x100u) key_down_timestamp[INPUT_S] = now;
-		if (gp_latched & 0x200u) key_down_timestamp[INPUT_L] = now;
+		static const struct { uint32_t bit; enum input_event_type ev; } gp_map[] = {
+			{ 0x01u, INPUT_UP }, { 0x02u, INPUT_DOWN }, { 0x04u, INPUT_LEFT }, { 0x08u, INPUT_RIGHT },
+			{ 0x10u, INPUT_ACTIVATE }, { 0x20u, INPUT_CANCEL }, { 0x40u, INPUT_CTRL },
+			{ 0x80u, INPUT_SPACE }, { 0x100u, INPUT_S }, { 0x200u, INPUT_L },
+		};
+		for (size_t i = 0; i < sizeof(gp_map) / sizeof(gp_map[0]); i++) {
+			if (gp_latched & gp_map[i].bit) {
+				key_down_timestamp[gp_map[i].ev] = now;
+				key_latched[gp_map[i].ev] = true;
+				key_latched_timestamp[gp_map[i].ev] = now;
+			}
+		}
 	}
 #endif
 	SDL_Event e;
@@ -494,7 +513,19 @@ bool input_down(enum input_event_type type)
 {
 	assert(type >= 0 && type < INPUT_NR_INPUTS);
 	handle_events();
-	if (key_down[type] || (key_down_timestamp[type] != 0 && SDL_GetTicks() - key_down_timestamp[type] < 30))
+	if (key_down[type]) {
+		key_latched[type] = false;
+		return true;
+	}
+	uint32_t now = SDL_GetTicks();
+	if (key_latched[type]) {
+		key_latched[type] = false;
+		if (now - key_latched_timestamp[type] <= 250) {
+			key_down_timestamp[type] = now ? now : 1;
+			return true;
+		}
+	}
+	if (key_down_timestamp[type] != 0 && now - key_down_timestamp[type] < 30)
 		return true;
 #ifdef __EMSCRIPTEN__
 	uint32_t gp_live = retrom_get_gamepad_live_mask();
