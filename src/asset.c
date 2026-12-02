@@ -91,6 +91,13 @@ void asset_fini(void)
 	}
 }
 
+struct archive *asset_get_archive(enum asset_type t)
+{
+	if (t < 0 || t >= NR_ASSET_TYPES)
+		return NULL;
+	return arc[t];
+}
+
 static bool set_archive(const char *name, unsigned flags, enum asset_type t,
 		struct config_arcfile *cfg)
 {

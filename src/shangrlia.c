@@ -28,6 +28,7 @@
 #include "gfx.h"
 #include "input.h"
 #include "memory.h"
+#include "retrom_encoding.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -426,14 +427,14 @@ static void shangrlia_draw_text(const char *text)
 	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
 	while (*text) {
 		int ch;
-		bool zenkaku = SJIS_2BYTE(*text);
+		bool zenkaku = ai5_text_is_zenkaku((uint8_t)*text);
 		uint16_t this_char_space = zenkaku ? char_space : char_space / 2;
 		if (x + this_char_space > end_x + 1) {
 			x = start_x;
 			y += line_space;
 		}
 
-		text = sjis_char2unicode(text, &ch);
+		text = ai5_text_char2unicode(text, &ch);
 		gfx_text_draw_glyph(x, y, surface, ch);
 		x += this_char_space;
 	}

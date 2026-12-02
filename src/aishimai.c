@@ -31,6 +31,7 @@
 #include "game.h"
 #include "gfx_private.h"
 #include "input.h"
+#include "retrom_encoding.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -756,7 +757,7 @@ static unsigned calc_cursor_pos(const char *sjis, unsigned cursor)
 {
 	unsigned len = 0;
 	for (unsigned i = 0; i < cursor && *sjis; i++) {
-		if (SJIS_2BYTE(*sjis)) {
+		if (ai5_text_is_zenkaku((uint8_t)*sjis)) {
 			len += 2;
 			sjis += 2;
 		} else {
@@ -866,7 +867,7 @@ string ime_convert_zenkaku(string in)
 {
 	unsigned han_count = 0;
 	for (char *p = in; *p; p++) {
-		if (!SJIS_2BYTE(*p))
+		if (!ai5_text_is_zenkaku((uint8_t)*p))
 			han_count++;
 		else
 			p++;
@@ -876,7 +877,7 @@ string ime_convert_zenkaku(string in)
 
 	string out = string_new_len(NULL, string_length(in) + han_count);
 	for (char *p_in = in, *p_out = out; *p_in; p_in++, p_out += 2) {
-		if (!SJIS_2BYTE(*p_in)) {
+		if (!ai5_text_is_zenkaku((uint8_t)*p_in)) {
 			if (hanzen_table[(uint8_t)*p_in]) {
 				p_out[0] = hanzen_table[(uint8_t)*p_in] >> 8;
 				p_out[1] = hanzen_table[(uint8_t)*p_in] & 0xff;
@@ -1021,14 +1022,14 @@ static void util_strcpy2(struct param_list *params)
 		VM_ERROR("Invalid destination for strcpy2");
 
 	// don't read from 2nd byte of zenkaku character
-	if (off > 1 && (off & 1) && mes_char_is_zenkaku(src[off - 1]))
+	if (off > 1 && (off & 1) && ai5_text_is_zenkaku(src[off - 1]))
 		off++;
 	src = src + off;
 
 	unsigned i;
 	for (i = 0; i < count && src[i]; i++) {
 		dst[i] = src[i];
-		if (mes_char_is_zenkaku(src[i])) {
+		if (ai5_text_is_zenkaku(src[i])) {
 			i++;
 			dst[i] = src[i];
 		}

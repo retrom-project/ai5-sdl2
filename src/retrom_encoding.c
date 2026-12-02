@@ -1,0 +1,299 @@
+/* Copyright (C) 2026 Retrom Project
+ *
+ * Dual Shift-JIS / GBK text encoding & auto-detection for AI5WIN scripts.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#include <string.h>
+#include <strings.h>
+
+#include "nulib.h"
+#include "nulib/string.h"
+#include "nulib/utfsjis.h"
+#include "nulib/vector.h"
+#include "ai5/arc.h"
+
+#include "g2utbl.h"
+#include "retrom_encoding.h"
+
+static enum ai5_text_encoding requested_encoding = AI5_ENC_AUTO;
+static enum ai5_text_encoding active_encoding = AI5_ENC_SJIS;
+
+void ai5_text_set_encoding(const char *name)
+{
+	if (!name || !strcasecmp(name, "auto")) {
+		requested_encoding = AI5_ENC_AUTO;
+		active_encoding = AI5_ENC_SJIS;
+	} else if (!strcasecmp(name, "gbk") || !strcasecmp(name, "gb2312") || !strcasecmp(name, "cp936")) {
+		requested_encoding = AI5_ENC_GBK;
+		active_encoding = AI5_ENC_GBK;
+	} else {
+		requested_encoding = AI5_ENC_SJIS;
+		active_encoding = AI5_ENC_SJIS;
+	}
+}
+
+enum ai5_text_encoding ai5_text_get_encoding(void)
+{
+	return active_encoding;
+}
+
+bool ai5_text_is_gbk(void)
+{
+	return active_encoding == AI5_ENC_GBK;
+}
+
+bool ai5_text_is_zenkaku(uint8_t b)
+{
+	if (active_encoding == AI5_ENC_GBK) {
+		return b >= 0x81 && b <= 0xFE;
+	}
+	return (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC);
+}
+
+bool ai5_text_is_hankaku(uint8_t b)
+{
+	if (active_encoding == AI5_ENC_GBK) {
+		return b >= 0x20 && b <= 0x7E;
+	}
+	return (b >= 0x20 && b <= 0x7E) || (b >= 0xA1 && b <= 0xDF);
+}
+
+const char *ai5_text_char2unicode(const char *str, int *ch)
+{
+	if (!str || !*str) {
+		*ch = 0;
+		return str;
+	}
+	if (active_encoding != AI5_ENC_GBK) {
+		return sjis_char2unicode(str, ch);
+	}
+
+	uint8_t b0 = (uint8_t)str[0];
+	if (b0 < 0x80) {
+		*ch = b0;
+		return str + 1;
+	}
+	uint8_t b1 = (uint8_t)str[1];
+	if (b0 >= 0x81 && b0 <= 0xFE && b1 >= 0x40 && b1 <= 0xFE && b1 != 0x7F) {
+		uint16_t u = ai5_gbk_to_unicode[b0 - 0x81][b1 - 0x40];
+		*ch = u ? (int)u : 0xFFFD;
+		return str + 2;
+	}
+	*ch = 0xFFFD;
+	return str + 1;
+}
+
+static void append_utf8(char *dst, size_t *pos, size_t cap, int cp)
+{
+	if (cp < 0x80) {
+		if (*pos + 1 < cap) dst[(*pos)++] = (char)cp;
+	} else if (cp < 0x800) {
+		if (*pos + 2 < cap) {
+			dst[(*pos)++] = (char)(0xC0 | (cp >> 6));
+			dst[(*pos)++] = (char)(0x80 | (cp & 0x3F));
+		}
+	} else {
+		if (*pos + 3 < cap) {
+			dst[(*pos)++] = (char)(0xE0 | ((cp >> 12) & 0x0F));
+			dst[(*pos)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+			dst[(*pos)++] = (char)(0x80 | (cp & 0x3F));
+		}
+	}
+}
+
+string ai5_text_to_utf8(const char *str, size_t len)
+{
+	if (active_encoding != AI5_ENC_GBK) {
+		return sjis_cstring_to_utf8(str, len);
+	}
+	size_t cap = len * 3 + 4;
+	char *buf = xmalloc(cap);
+	size_t pos = 0;
+	const char *p = str;
+	const char *end = str + len;
+	while (p < end && *p) {
+		int cp = 0;
+		const char *next = ai5_text_char2unicode(p, &cp);
+		if (next <= p) break;
+		p = next;
+		append_utf8(buf, &pos, cap, cp);
+	}
+	buf[pos] = '\0';
+	string out = string_new_len(buf, pos);
+	free(buf);
+	return out;
+}
+
+bool ai5_text_is_opener(const char *s)
+{
+	const uint8_t *ch = (const uint8_t *)s;
+	if (active_encoding == AI5_ENC_GBK) {
+		/* GBK: （ 【 《 〈 「 『 “ ‘ */
+		if (ch[0] == 0xA1 && (ch[1] == 0xAE || ch[1] == 0xB0 || ch[1] == 0xB2 ||
+				ch[1] == 0xB4 || ch[1] == 0xB6 || ch[1] == 0xB8 ||
+				ch[1] == 0xBA || ch[1] == 0xBC || ch[1] == 0xBE))
+			return true;
+		if (ch[0] == 0xA3 && (ch[1] == 0xA8 || ch[1] == 0xDB))
+			return true;
+		return false;
+	}
+	static const uint8_t sjis_opener[] = { 0x65, 0x67, 0x69, 0x6b, 0x6d, 0x6f, 0x71, 0x73, 0x75, 0x77, 0x79 };
+	if (ch[0] != 0x81 || ch[1] < 0x65 || ch[1] > 0x79)
+		return false;
+	for (unsigned i = 0; i < ARRAY_SIZE(sjis_opener); i++) {
+		if (sjis_opener[i] == ch[1])
+			return true;
+	}
+	return false;
+}
+
+bool ai5_text_is_closer(const char *s)
+{
+	const uint8_t *ch = (const uint8_t *)s;
+	if (active_encoding == AI5_ENC_GBK) {
+		/* GBK: 、 。 ” ’ ） 】 》 〉 」 』 ， ！ ？ ： ； */
+		if (ch[0] == 0xA1 && (ch[1] == 0xA2 || ch[1] == 0xA3 || ch[1] == 0xAF ||
+				ch[1] == 0xB1 || ch[1] == 0xB3 || ch[1] == 0xB5 ||
+				ch[1] == 0xB7 || ch[1] == 0xB9 || ch[1] == 0xBB ||
+				ch[1] == 0xBD || ch[1] == 0xBF))
+			return true;
+		if (ch[0] == 0xA3 && (ch[1] == 0xA1 || ch[1] == 0xA9 || ch[1] == 0xAC ||
+				ch[1] == 0xBA || ch[1] == 0xBB || ch[1] == 0xBF || ch[1] == 0xDD))
+			return true;
+		return false;
+	}
+	static const uint8_t sjis_closer[] = { 0x41, 0x42, 0x43, 0x44, 0x45, 0x48, 0x49, 0x66, 0x68, 0x6a, 0x6c, 0x6e, 0x70, 0x72, 0x74, 0x76, 0x78, 0x7a };
+	if (ch[0] != 0x81 || ch[1] < 0x41 || ch[1] > 0x7a)
+		return false;
+	for (unsigned i = 0; i < ARRAY_SIZE(sjis_closer); i++) {
+		if (sjis_closer[i] == ch[1])
+			return true;
+	}
+	return false;
+}
+
+struct encoding_score {
+	int sjis_score;
+	int gbk_score;
+};
+
+static void score_mes_buffer(const uint8_t *data, size_t size, struct encoding_score *sc)
+{
+	/* Scan NUL-terminated high-byte text runs of >= 2 fullwidth characters (4+ bytes). */
+	size_t i = 0;
+	while (i + 4 < size) {
+		if (data[i] < 0x81 || data[i] > 0xFE) {
+			i++;
+			continue;
+		}
+		size_t start = i;
+		while (i < size && data[i] >= 0x81 && data[i] <= 0xFE && i + 1 < size &&
+		       data[i + 1] >= 0x40 && data[i + 1] <= 0xFE && data[i + 1] != 0x7F) {
+			i += 2;
+		}
+		size_t run_bytes = i - start;
+		if (run_bytes < 4 || (i < size && data[i] != 0x00)) {
+			if (i == start) i++;
+			continue;
+		}
+
+		bool all_valid_sjis = true;
+		bool all_valid_gbk = true;
+		int sjis_hits = 0;
+		int gbk_hits = 0;
+		for (size_t j = start; j < i; j += 2) {
+			uint8_t b0 = data[j];
+			uint8_t b1 = data[j + 1];
+
+			bool sjis_ok = ((b0 >= 0x81 && b0 <= 0x9F) || (b0 >= 0xE0 && b0 <= 0xEF)) &&
+				       ((b1 >= 0x40 && b1 <= 0x7E) || (b1 >= 0x80 && b1 <= 0xFC));
+			if (!sjis_ok) {
+				all_valid_sjis = false;
+			} else {
+				/* Hiragana (82 9F..F1), Katakana (83 40..96), SJIS punctuation (81 40..9F). */
+				if ((b0 == 0x82 && b1 >= 0x9F && b1 <= 0xF1) ||
+				    (b0 == 0x83 && b1 >= 0x40 && b1 <= 0x96) ||
+				    (b0 == 0x81 && b1 >= 0x40 && b1 <= 0x9F)) {
+					sjis_hits += 3;
+				} else if (b1 >= 0x40 && b1 <= 0x7E) {
+					sjis_hits += 1;
+				}
+			}
+
+			bool gbk_ok = ai5_gbk_to_unicode[b0 - 0x81][b1 - 0x40] != 0;
+			if (!gbk_ok) {
+				all_valid_gbk = false;
+			} else {
+				/* GB2312 Level-1 Hanzi (B0..D7, A1..FE) and GB2312 punctuation (A1..A3, A1..FE). */
+				if (b0 >= 0xB0 && b0 <= 0xD7 && b1 >= 0xA1 && b1 <= 0xFE) {
+					gbk_hits += 3;
+				} else if (b0 >= 0xA1 && b0 <= 0xA9 && b1 >= 0xA1 && b1 <= 0xFE) {
+					gbk_hits += 2;
+				} else if (b0 >= 0xD8 && b0 <= 0xF7 && b1 >= 0xA1 && b1 <= 0xFE) {
+					gbk_hits += 2;
+				}
+			}
+		}
+
+		if (all_valid_sjis && !all_valid_gbk) {
+			sc->sjis_score += (int)run_bytes + sjis_hits;
+		} else if (all_valid_gbk && !all_valid_sjis) {
+			sc->gbk_score += (int)run_bytes + gbk_hits;
+		} else if (all_valid_sjis && all_valid_gbk) {
+			sc->sjis_score += sjis_hits;
+			sc->gbk_score += gbk_hits;
+		}
+	}
+}
+
+void ai5_text_detect_from_bytes(const uint8_t *data, size_t size)
+{
+	if (requested_encoding != AI5_ENC_AUTO || !data || size == 0)
+		return;
+	struct encoding_score sc = {0, 0};
+	score_mes_buffer(data, size, &sc);
+	if (sc.gbk_score > sc.sjis_score && sc.gbk_score >= 16) {
+		active_encoding = AI5_ENC_GBK;
+	} else if (sc.sjis_score >= sc.gbk_score && sc.sjis_score >= 16) {
+		active_encoding = AI5_ENC_SJIS;
+	}
+}
+
+void ai5_text_detect_from_archive(struct archive *arc)
+{
+	if (requested_encoding != AI5_ENC_AUTO || !arc)
+		return;
+
+	struct encoding_score sc = {0, 0};
+	unsigned nr = vector_length(arc->files);
+	unsigned sampled = 0;
+	for (unsigned i = 0; i < nr && sampled < 12; i++) {
+		struct archive_data *entry = &vector_A(arc->files, i);
+		if (!entry->name || entry->raw_size < 64)
+			continue;
+		size_t nlen = strlen(entry->name);
+		if (nlen < 4 || strcasecmp(entry->name + nlen - 4, ".mes"))
+			continue;
+		struct archive_data *loaded = archive_get_by_index(arc, i);
+		if (!loaded)
+			continue;
+		score_mes_buffer(loaded->data, loaded->size, &sc);
+		archive_data_release(loaded);
+		sampled++;
+		if (sc.sjis_score >= 400 || sc.gbk_score >= 400)
+			break;
+	}
+
+	if (sc.gbk_score > sc.sjis_score && sc.gbk_score >= 16) {
+		active_encoding = AI5_ENC_GBK;
+		NOTICE("Auto-detected MES text encoding: GBK (gbk=%d, sjis=%d)", sc.gbk_score, sc.sjis_score);
+	} else {
+		active_encoding = AI5_ENC_SJIS;
+		NOTICE("Auto-detected MES text encoding: SJIS (sjis=%d, gbk=%d)", sc.sjis_score, sc.gbk_score);
+	}
+}

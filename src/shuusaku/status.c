@@ -114,20 +114,38 @@ static void status_window_draw(void)
 	}
 }
 
+#ifdef __EMSCRIPTEN__
+void shuusaku_status_draw_overlay(SDL_Renderer *renderer)
+{
+	if (!status.open || !status.texture)
+		return;
+	SDL_Rect dst = { 0, 0, STATUS_WINDOW_W, STATUS_WINDOW_H };
+	SDL_RenderCopy(renderer, status.texture, NULL, &dst);
+}
+#endif
+
 static void status_window_update(void)
 {
 	if (!status.open)
 		return;
 	SDL_CALL(SDL_UpdateTexture, status.texture, NULL, status.display->pixels,
 			status.display->pitch);
+#ifdef __EMSCRIPTEN__
+	gfx_screen_dirty();
+#else
 	SDL_CALL(SDL_RenderClear, status.renderer);
 	SDL_CALL(SDL_RenderCopy, status.renderer, status.texture, NULL, NULL);
 	SDL_RenderPresent(status.renderer);
+#endif
 }
 
 static void status_close(void)
 {
+#ifdef __EMSCRIPTEN__
+	gfx_screen_dirty();
+#else
 	SDL_HideWindow(status.window);
+#endif
 	audio_sysse_play("se03.wav", 0);
 	status.open = false;
 }
@@ -141,7 +159,11 @@ void shuusaku_status_window_toggle(void)
 			return;
 		status.open = true;
 		status_window_draw();
+#ifdef __EMSCRIPTEN__
+		status_window_update();
+#else
 		SDL_ShowWindow(status.window);
+#endif
 		audio_sysse_play("se02.wav", 0);
 	}
 }
@@ -187,6 +209,14 @@ bool shuusaku_status_window_event(SDL_Event *e)
 
 void shuusaku_status_init(void)
 {
+#ifdef __EMSCRIPTEN__
+	status.window = NULL;
+	status.window_id = gfx.window_id;
+	status.renderer = gfx.renderer;
+	SDL_CTOR(SDL_CreateTexture, status.texture, status.renderer,
+			gfx.display->format->format, SDL_TEXTUREACCESS_STATIC,
+			STATUS_WINDOW_W, STATUS_WINDOW_H);
+#else
 	int x, y;
 	SDL_GetWindowPosition(gfx.window, &x, &y);
 	SDL_CTOR(SDL_CreateWindow, status.window, "風呂・食事＆アイテム",
@@ -200,6 +230,7 @@ void shuusaku_status_init(void)
 	SDL_CTOR(SDL_CreateTexture, status.texture, status.renderer,
 			gfx.display->format->format, SDL_TEXTUREACCESS_STATIC,
 			STATUS_WINDOW_W, STATUS_WINDOW_H);
+#endif
 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, status.parts, 0,
 			STATUS_WINDOW_W, STATUS_PARTS_H,
 			GFX_INDEXED_BPP, GFX_INDEXED_FORMAT);
@@ -207,9 +238,11 @@ void shuusaku_status_init(void)
 			STATUS_WINDOW_W, STATUS_WINDOW_H,
 			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
 
+#ifndef __EMSCRIPTEN__
 	SDL_Surface *icon = icon_get(2);
 	if (icon)
 		SDL_SetWindowIcon(status.window, icon);
+#endif
 
 	// load UI parts
 	struct cg *cg = asset_cg_load("propitem.gpx");

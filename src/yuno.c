@@ -33,6 +33,7 @@
 #include "game.h"
 #include "gfx_private.h"
 #include "input.h"
+#include "retrom_encoding.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -941,7 +942,7 @@ static void yuno_eng_draw_text(const char *text)
 	const unsigned surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
 	while (*text) {
 		int ch;
-		text = sjis_char2unicode(text, &ch);
+		text = ai5_text_char2unicode(text, &ch);
 		gfx_text_draw_glyph(x, y, surface, ch);
 		x += en_char_size(ch);
 	}

@@ -908,10 +908,16 @@ static void open_context_menu(void)
 	}
 
 	// run menu at cursor
+#ifdef __EMSCRIPTEN__
+	unsigned cx = 0, cy = 0;
+	cursor_get_pos(&cx, &cy);
+	popup_menu_run(m, (int)cx, (int)cy);
+#else
 	int win_x, win_y, mouse_x, mouse_y;
 	SDL_GetWindowPosition(gfx.window, &win_x, &win_y);
 	SDL_GetMouseState(&mouse_x, &mouse_y);
 	popup_menu_run(m, win_x + mouse_x, win_y + mouse_y);
+#endif
 
 	popup_menu_free(m);
 }
@@ -951,8 +957,12 @@ static void isaku_init(void)
 	audio_set_volume(AUDIO_CH_VOICE0, -500);
 	map_controller_button_implicitly(SDL_CONTROLLER_BUTTON_BACK, INPUT_S);
 	map_controller_button_implicitly(SDL_CONTROLLER_BUTTON_START, INPUT_L);
+#ifdef __EMSCRIPTEN__
+	isaku_item_window_use_overlay();
+#else
 	if (config.controller.ui)
 		isaku_item_window_use_overlay();
+#endif
 }
 
 static void isaku_update(void)

@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "forkRepository": "https://github.com/retrom-project/ai5-sdl2",
+  "defaultBranch": "retrom/gad7a703f1c9f",
+  "upstreamMirrorBranch": "master",
+  "upstreams": [
+    {
+      "role": "engine",
+      "repository": "https://github.com/nunuhara/ai5-sdl2",
+      "refType": "COMMIT",
+      "ref": "ad7a703f1c9f56e127d23c10d54fec0dcd4eaef3",
+      "commit": "ad7a703f1c9f56e127d23c10d54fec0dcd4eaef3"
+    },
+    {
+      "role": "library",
+      "repository": "https://github.com/nunuhara/libai5",
+      "refType": "COMMIT",
+      "ref": "9b490c3d311ff9f8c61a9ccca9a5fd419bfd926a",
+      "commit": "9b490c3d311ff9f8c61a9ccca9a5fd419bfd926a"
+    },
+    {
+      "role": "library",
+      "repository": "https://github.com/nunuhara/nulib",
+      "refType": "COMMIT",
+      "ref": "e007d00c8ca8cca402c64e99e8deb1259fadb1a3",
+      "commit": "e007d00c8ca8cca402c64e99e8deb1259fadb1a3"
+    }
+  ],
+  "releaseTagPattern": "^retrom-core-gad7a703f1c9f-r[1-9][0-9]*(-rc\\.[1-9][0-9]*)?$",
+  "adapterAbi": "ai5-host-v1",
+  "releaseAssets": [
+    "ai5-bridge.mjs",
+    "ai5.js",
+    "ai5.wasm",
+    "font.ttf",
+    "LICENSE",
+    "FONT-OFL.txt",
+    "THIRD-PARTY-NOTICES.md",
+    "ai5-source.tar.gz",
+    "rpg-runtime-release.json"
+  ]
+}

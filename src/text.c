@@ -25,6 +25,7 @@
 #include "gfx_private.h"
 #include "gfx.h"
 #include "memory.h"
+#include "retrom_encoding.h"
 
 #ifndef AI5_DATA_DIR
 #define AI5_DATA_DIR "."
@@ -52,6 +53,9 @@ struct font {
 	int y_off;
 	TTF_Font *id;
 	TTF_Font *id_outline;
+	TTF_Font *fallback;
+	TTF_Font *fallback_outline;
+	bool fallback_tried;
 };
 
 #define MAX_FONTS 256
@@ -71,8 +75,8 @@ struct font_spec {
 	bool embedded;
 	union {
 		struct {
-			SDL_RWops *rwops;
-			SDL_RWops *rwops_outline;
+			const unsigned char *data;
+			unsigned int len;
 		};
 		char *path;
 	};
@@ -112,13 +116,16 @@ static struct font *font_insert(int size, TTF_Font *id, TTF_Font *id_outline)
 	fonts[nr_fonts].y_off = y_off;
 	fonts[nr_fonts].id = id;
 	fonts[nr_fonts].id_outline = id_outline;
+	fonts[nr_fonts].fallback = NULL;
+	fonts[nr_fonts].fallback_outline = NULL;
+	fonts[nr_fonts].fallback_tried = false;
 	return &fonts[nr_fonts++];
 }
 
 #define EMBEDDED_FONT(name) (struct font_spec) { \
 	.embedded = true, \
-	.rwops = SDL_RWFromConstMem(font_##name, font_##name##_len), \
-	.rwops_outline = SDL_RWFromConstMem(font_##name, font_##name##_len), \
+	.data = font_##name, \
+	.len = font_##name##_len, \
 }
 
 static void init_ui_font(void)
@@ -279,14 +286,57 @@ static void glyph_blit_indexed(SDL_Surface *glyph, int dst_x, int dst_y, SDL_Sur
 		SDL_UnlockSurface(glyph);
 }
 
+static void ensure_fallback_font(struct font *font)
+{
+	if (font->fallback_tried)
+		return;
+	font->fallback_tried = true;
+	const char *fb_path = "/fonts/font.ttf";
+	if (!file_exists(fb_path))
+		return;
+	font->fallback = TTF_OpenFontIndex(fb_path, font->size, 0);
+	font->fallback_outline = TTF_OpenFontIndex(fb_path, font->size, 0);
+	if (font->fallback && font->fallback_outline) {
+		TTF_SetFontOutline(font->fallback_outline, 1);
+		int style = TTF_GetFontStyle(font->id);
+		TTF_SetFontStyle(font->fallback, style);
+		TTF_SetFontStyle(font->fallback_outline, style);
+	} else {
+		if (font->fallback) TTF_CloseFont(font->fallback);
+		if (font->fallback_outline) TTF_CloseFont(font->fallback_outline);
+		font->fallback = NULL;
+		font->fallback_outline = NULL;
+	}
+}
+
+static TTF_Font *select_glyph_font(struct font *font, uint32_t ch, bool outline)
+{
+	bool use_fallback = false;
+	if (ai5_text_is_gbk() && ch >= 0x80) {
+		use_fallback = true;
+	} else if (ch >= 0x80 && !TTF_GlyphIsProvided32(font->id, ch)) {
+		use_fallback = true;
+	}
+	if (use_fallback) {
+		ensure_fallback_font(font);
+		if (font->fallback && TTF_GlyphIsProvided32(font->fallback, ch)) {
+			return outline ? font->fallback_outline : font->fallback;
+		}
+	}
+	return outline ? font->id_outline : font->id;
+}
+
 static unsigned gfx_text_draw_glyph_indexed(SDL_Surface *dst, int x, int y, uint32_t ch,
 		SDL_Rect *damage_out)
 {
 	assert(gfx.text.fg < dst->format->palette->ncolors);
 	SDL_Color fg = dst->format->palette->colors[gfx.text.fg];
-	SDL_Surface *s = TTF_RenderGlyph32_Solid(cur_font->id, ch, fg);
-	if (!s)
-		ERROR("TTF_RenderGlyph32_Solid: %s", TTF_GetError());
+	TTF_Font *f = select_glyph_font(cur_font, ch, false);
+	SDL_Surface *s = TTF_RenderGlyph32_Solid(f, ch, fg);
+	if (!s) {
+		*damage_out = (SDL_Rect) { x, y, 0, 0 };
+		return 0;
+	}
 
 	y -= cur_font->y_off;
 	unsigned w = s->w;
@@ -299,19 +349,25 @@ static unsigned gfx_text_draw_glyph_indexed(SDL_Surface *dst, int x, int y, uint
 static unsigned gfx_text_draw_glyph_direct(SDL_Surface *dst, int x, int y, uint32_t ch,
 		SDL_Rect *damage_out)
 {
+	TTF_Font *f = select_glyph_font(cur_font, ch, false);
+	TTF_Font *f_out = select_glyph_font(cur_font, ch, true);
 	SDL_Surface *outline, *glyph;
 	if (!text_antialias) {
 		// XXX: Antialiasing can cause issues if the text is rendered to a surface
 		//      filled with the mask color and then copied to the main surface with
 		//      copy_masked (e.g. Doukyuusei does this).
-		outline = TTF_RenderGlyph32_Solid(cur_font->id_outline, ch, gfx.text.bg_color);
-		glyph = TTF_RenderGlyph32_Solid(cur_font->id, ch, gfx.text.fg_color);
+		outline = TTF_RenderGlyph32_Solid(f_out, ch, gfx.text.bg_color);
+		glyph = TTF_RenderGlyph32_Solid(f, ch, gfx.text.fg_color);
 	} else {
-		outline = TTF_RenderGlyph32_Blended(cur_font->id_outline, ch, gfx.text.bg_color);
-		glyph = TTF_RenderGlyph32_Blended(cur_font->id, ch, gfx.text.fg_color);
+		outline = TTF_RenderGlyph32_Blended(f_out, ch, gfx.text.bg_color);
+		glyph = TTF_RenderGlyph32_Blended(f, ch, gfx.text.fg_color);
 	}
-	if (!outline || !glyph)
-		ERROR("TTF_RenderGlyph32_Blended: %s", TTF_GetError());
+	if (!outline || !glyph) {
+		if (outline) SDL_FreeSurface(outline);
+		if (glyph) SDL_FreeSurface(glyph);
+		*damage_out = (SDL_Rect) { x, y, 0, 0 };
+		return 0;
+	}
 
 	y -= cur_font->y_off;
 
@@ -361,9 +417,10 @@ static bool ui_font_init(void)
 	if (ui_font)
 		return true;
 	struct font_spec *spec = &font_spec[FONT_UI];
-	if (spec->embedded)
-		ui_font = TTF_OpenFontIndexRW(spec->rwops, false, UI_FONT_SIZE, spec->face);
-	else {
+	if (spec->embedded) {
+		SDL_RWops *rw = SDL_RWFromConstMem(spec->data, (int)spec->len);
+		ui_font = TTF_OpenFontIndexRW(rw, true, UI_FONT_SIZE, spec->face);
+	} else {
 		ui_font = TTF_OpenFontIndex(spec->path, UI_FONT_SIZE, spec->face);
 	}
 	if (!ui_font) {
@@ -383,6 +440,8 @@ void ui_draw_text(SDL_Surface *s, int x, int y, const char *text, SDL_Color colo
 		return;
 	}
 	SDL_Surface *text_s = TTF_RenderUTF8_Solid(ui_font, text, color);
+	if (!text_s)
+		return;
 	SDL_Rect text_r = { x, y - (TTF_FontAscent(ui_font) - ui_ascent) - ui_ascent / 2, text_s->w, text_s->h };
 	SDL_CALL(SDL_BlitSurface, text_s, NULL, s, &text_r);
 	SDL_FreeSurface(text_s);
@@ -404,8 +463,10 @@ int ui_measure_text(const char *text)
 static void open_font(struct font_spec *spec, int size, TTF_Font **out, TTF_Font **outline_out)
 {
 	if (spec->embedded) {
-		*out = TTF_OpenFontIndexRW(spec->rwops, false, size, spec->face);
-		*outline_out = TTF_OpenFontIndexRW(spec->rwops_outline, false, size, spec->face);
+		SDL_RWops *rw1 = SDL_RWFromConstMem(spec->data, (int)spec->len);
+		SDL_RWops *rw2 = SDL_RWFromConstMem(spec->data, (int)spec->len);
+		*out = TTF_OpenFontIndexRW(rw1, true, size, spec->face);
+		*outline_out = TTF_OpenFontIndexRW(rw2, true, size, spec->face);
 	} else {
 		*out = TTF_OpenFontIndex(spec->path, size, spec->face);
 		*outline_out = TTF_OpenFontIndex(spec->path, size, spec->face);
@@ -417,6 +478,8 @@ static void open_font(struct font_spec *spec, int size, TTF_Font **out, TTF_Font
 
 void gfx_text_set_size(int size, int weight)
 {
+	if (size <= 0)
+		size = 16;
 	struct font *font = font_lookup(size);
 	if (!font) {
 		TTF_Font *f;
@@ -428,6 +491,10 @@ void gfx_text_set_size(int size, int weight)
 	int style = weight ? TTF_STYLE_BOLD : TTF_STYLE_NORMAL;
 	TTF_SetFontStyle(font->id, style);
 	TTF_SetFontStyle(font->id_outline, style);
+	if (font->fallback && font->fallback_outline) {
+		TTF_SetFontStyle(font->fallback, style);
+		TTF_SetFontStyle(font->fallback_outline, style);
+	}
 	cur_font = font;
 	gfx.text.size = size;
 }
@@ -438,12 +505,17 @@ void gfx_text_set_weight(int weight)
 	if (TTF_GetFontStyle(cur_font->id) != style) {
 		TTF_SetFontStyle(cur_font->id, style);
 		TTF_SetFontStyle(cur_font->id_outline, style);
+		if (cur_font->fallback && cur_font->fallback_outline) {
+			TTF_SetFontStyle(cur_font->fallback, style);
+			TTF_SetFontStyle(cur_font->fallback_outline, style);
+		}
 	}
 }
 
 unsigned gfx_text_size_char(uint32_t ch)
 {
-	int minx, maxx, miny, maxy, advance;
-	TTF_GlyphMetrics32(cur_font->id, ch, &minx, &maxx, &miny, &maxy, &advance);
+	int minx, maxx, miny, maxy, advance = 0;
+	TTF_Font *f = select_glyph_font(cur_font, ch, false);
+	TTF_GlyphMetrics32(f, ch, &minx, &maxx, &miny, &maxy, &advance);
 	return advance;
 }

@@ -24,12 +24,14 @@
 #include "anim.h"
 #include "asset.h"
 #include "audio.h"
+#include "cursor.h"
 #include "game.h"
 #include "gfx.h"
 #include "gfx_private.h"
 #include "input.h"
 #include "memory.h"
 #include "popup_menu.h"
+#include "retrom_encoding.h"
 #include "savedata.h"
 #include "texthook.h"
 #include "sys.h"
@@ -116,14 +118,14 @@ void shuusaku_draw_text(const char *_text)
 			continue;
 		}
 		int ch;
-		bool zenkaku = SJIS_2BYTE(*text);
+		bool zenkaku = ai5_text_is_zenkaku(*text);
 		uint16_t char_space = zenkaku ? 2 : 1;
 		if (x + char_space > end_x) {
 			x = start_x;
 			y += line_space;
 		}
 
-		text = (const uint8_t*)sjis_char2unicode((const char*)text, &ch);
+		text = (const uint8_t*)ai5_text_char2unicode((const char*)text, &ch);
 		gfx_text_draw_glyph(x * 8, y, surface, ch);
 		x += char_space;
 	}
@@ -1447,8 +1449,8 @@ static void util_credits(struct param_list *params)
 	const char *text_p = (char*)text;
 	while (*text_p) {
 		int ch;
-		unsigned char_space = font_size / (SJIS_2BYTE(*text_p) ? 1 : 2);
-		text_p = sjis_char2unicode(text_p, &ch);
+		unsigned char_space = font_size / (ai5_text_is_zenkaku((uint8_t)*text_p) ? 1 : 2);
+		text_p = ai5_text_char2unicode(text_p, &ch);
 		gfx_text_draw_glyph(x, y, 0, ch);
 		x += char_space;
 	}
@@ -1646,10 +1648,16 @@ static void open_context_menu(void)
 	popup_menu_append_separator(m);
 	popup_menu_append_entry(m, -1, "Cancel", NULL, NULL, NULL);
 
+#ifdef __EMSCRIPTEN__
+	unsigned cx = 0, cy = 0;
+	cursor_get_pos(&cx, &cy);
+	popup_menu_run(m, (int)cx, (int)cy);
+#else
 	int win_x, win_y, mouse_x, mouse_y;
 	SDL_GetWindowPosition(gfx.window, &win_x, &win_y);
 	SDL_GetMouseState(&mouse_x, &mouse_y);
 	popup_menu_run(m, win_x + mouse_x, win_y + mouse_y);
+#endif
 
 	popup_menu_free(m);
 }

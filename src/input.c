@@ -24,6 +24,9 @@
 #include "input.h"
 #include "gfx_private.h"
 #include "vm.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 static enum input_event_type controller_mappings[SDL_CONTROLLER_BUTTON_MAX] = {
 	[SDL_CONTROLLER_BUTTON_A] = INPUT_ACTIVATE,
@@ -323,8 +326,33 @@ static bool active_controller(int which)
 
 void handle_events(void)
 {
+#ifdef __EMSCRIPTEN__
+	if (retrom_check_pause_or_shutdown()) {
+		sys_exit(0);
+	}
+	uint32_t gp_latched = retrom_consume_gamepad_latched_mask();
+	if (gp_latched) {
+		uint32_t now = SDL_GetTicks();
+		if (now == 0) now = 1;
+		if (gp_latched & 0x01u) key_down_timestamp[INPUT_UP] = now;
+		if (gp_latched & 0x02u) key_down_timestamp[INPUT_DOWN] = now;
+		if (gp_latched & 0x04u) key_down_timestamp[INPUT_LEFT] = now;
+		if (gp_latched & 0x08u) key_down_timestamp[INPUT_RIGHT] = now;
+		if (gp_latched & 0x10u) key_down_timestamp[INPUT_ACTIVATE] = now;
+		if (gp_latched & 0x20u) key_down_timestamp[INPUT_CANCEL] = now;
+		if (gp_latched & 0x40u) key_down_timestamp[INPUT_CTRL] = now;
+		if (gp_latched & 0x80u) key_down_timestamp[INPUT_SPACE] = now;
+		if (gp_latched & 0x100u) key_down_timestamp[INPUT_S] = now;
+		if (gp_latched & 0x200u) key_down_timestamp[INPUT_L] = now;
+	}
+#endif
 	SDL_Event e;
 	while (SDL_PollEvent(&e)) {
+#ifdef __EMSCRIPTEN__
+		if (e.type == SDL_QUIT) {
+			sys_exit(0);
+		}
+#endif
 		if (game->handle_event && game->handle_event(&e))
 			continue;
 		switch (e.type) {
@@ -335,6 +363,7 @@ void handle_events(void)
 			if (e.key.windowID != gfx.window_id)
 				break;
 			key_event(&e.key, true);
+#ifndef __EMSCRIPTEN__
 			switch (e.key.keysym.sym) {
 			case SDLK_F10:    gfx_screenshot(); break;
 			case SDLK_F11:    gfx_window_toggle_fullscreen(); break;
@@ -342,6 +371,7 @@ void handle_events(void)
 			case SDLK_MINUS:  gfx_window_decrease_integer_size(); break;
 			case SDLK_EQUALS: gfx_window_increase_integer_size(); break;
 			}
+#endif
 			break;
 		case SDL_KEYUP:
 			if (e.key.windowID != gfx.window_id)
@@ -392,7 +422,15 @@ void handle_events(void)
 
 void vm_delay(int ms)
 {
+#ifdef __EMSCRIPTEN__
+	gfx_flush();
+	retrom_sleep_ms(ms);
+	if (retrom_is_shutting_down()) {
+		sys_exit(0);
+	}
+#else
 	SDL_Delay(ms);
+#endif
 }
 
 uint32_t vm_get_ticks(void)
@@ -456,8 +494,26 @@ bool input_down(enum input_event_type type)
 {
 	assert(type >= 0 && type < INPUT_NR_INPUTS);
 	handle_events();
-	if (key_down[type] || SDL_GetTicks() - key_down_timestamp[type] < 30)
+	if (key_down[type] || (key_down_timestamp[type] != 0 && SDL_GetTicks() - key_down_timestamp[type] < 30))
 		return true;
+#ifdef __EMSCRIPTEN__
+	uint32_t gp_live = retrom_get_gamepad_live_mask();
+	if (gp_live) {
+		switch (type) {
+		case INPUT_UP:       if (gp_live & 0x01u) return true; break;
+		case INPUT_DOWN:     if (gp_live & 0x02u) return true; break;
+		case INPUT_LEFT:     if (gp_live & 0x04u) return true; break;
+		case INPUT_RIGHT:    if (gp_live & 0x08u) return true; break;
+		case INPUT_ACTIVATE: if (gp_live & 0x10u) return true; break;
+		case INPUT_CANCEL:   if (gp_live & 0x20u) return true; break;
+		case INPUT_CTRL:     if (gp_live & 0x40u) return true; break;
+		case INPUT_SPACE:    if (gp_live & 0x80u) return true; break;
+		case INPUT_S:        if (gp_live & 0x100u) return true; break;
+		case INPUT_L:        if (gp_live & 0x200u) return true; break;
+		default: break;
+		}
+	}
+#endif
 	if (have_analog_dpad() && event_is_dir(type)) {
 		if (config.controller.left_stick == CONFIG_STICK_DPAD) {
 			float x = controller_get_stick_axis(SDL_CONTROLLER_AXIS_LEFTX);

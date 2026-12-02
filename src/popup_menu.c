@@ -22,6 +22,9 @@
 #include "gfx_private.h"
 #include "popup_menu.h"
 #include "vm.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 static bool wayland = false;
 
@@ -460,12 +463,19 @@ static void draw_entry(struct menu_window *m, struct menu_entry *e, bool selecte
 
 static struct menu_entry *popup_window_selected(struct menu_window *m)
 {
+#ifdef __EMSCRIPTEN__
+	unsigned cx = 0, cy = 0;
+	cursor_get_pos(&cx, &cy);
+	int mouse_x = (int)cx - m->x;
+	int mouse_y = (int)cy - m->y;
+#else
 	SDL_Window *focus_window = SDL_GetMouseFocus();
 	if (!focus_window || m->window != focus_window)
 		return NULL;
 
 	int mouse_x, mouse_y;
 	SDL_GetMouseState(&mouse_x, &mouse_y);
+#endif
 	if (mouse_x < BORDER_SIZE || mouse_x >= m->width - BORDER_SIZE
 			|| mouse_y < BORDER_SIZE || mouse_y >= m->height - BORDER_SIZE)
 		return NULL;
@@ -493,6 +503,34 @@ static struct menu_entry *popup_window_selected(struct menu_window *m)
 
 static void popup_window_free(struct menu_window *m);
 
+#ifdef __EMSCRIPTEN__
+static struct menu_window *g_active_popup_root = NULL;
+
+void popup_menu_draw_overlay(SDL_Renderer *renderer)
+{
+	for (struct menu_window *m = g_active_popup_root; m && m->opened; m = m->child) {
+		if (!m->texture)
+			continue;
+		SDL_Rect dst = { m->x, m->y, m->width, m->height };
+		SDL_RenderCopy(renderer, m->texture, NULL, &dst);
+	}
+}
+
+static struct menu_window *popup_window_hit(struct menu_window *m, int cx, int cy)
+{
+	if (!m || !m->opened)
+		return NULL;
+	if (m->child) {
+		struct menu_window *hit = popup_window_hit(m->child, cx, cy);
+		if (hit)
+			return hit;
+	}
+	if (cx >= m->x && cx < m->x + m->width && cy >= m->y && cy < m->y + m->height)
+		return m;
+	return NULL;
+}
+#endif
+
 static void popup_window_close(struct menu_window *m)
 {
 	if (!m->opened)
@@ -506,8 +544,14 @@ static void popup_window_close(struct menu_window *m)
 	}
 	SDL_FreeSurface(m->surface);
 	SDL_DestroyTexture(m->texture);
+#ifndef __EMSCRIPTEN__
 	SDL_DestroyRenderer(m->renderer);
 	SDL_DestroyWindow(m->window);
+#else
+	if (g_active_popup_root == m)
+		g_active_popup_root = NULL;
+	gfx_screen_dirty();
+#endif
 	m->window = NULL;
 	m->renderer = NULL;
 	m->texture = NULL;
@@ -558,9 +602,13 @@ static void popup_window_update(struct menu_window *m)
 
 	// update screen
 	SDL_CALL(SDL_UpdateTexture, m->texture, NULL, m->surface->pixels, m->surface->pitch);
+#ifdef __EMSCRIPTEN__
+	gfx_screen_dirty();
+#else
 	SDL_CALL(SDL_RenderClear, m->renderer);
 	SDL_CALL(SDL_RenderCopy, m->renderer, m->texture, NULL, NULL);
 	SDL_RenderPresent(m->renderer);
+#endif
 }
 
 static bool window_is_child(struct menu_window *m, int window_id)
@@ -589,6 +637,67 @@ static bool window_is_related(struct menu_window *m, int window_id)
 
 static void popup_window_handle_event(struct menu_window *m, SDL_Event *e)
 {
+#ifdef __EMSCRIPTEN__
+	unsigned cx = 0, cy = 0;
+	cursor_get_pos(&cx, &cy);
+	switch (e->type) {
+	case SDL_QUIT:
+		popup_window_close_all(m);
+		sys_exit(0);
+		return;
+	case SDL_KEYDOWN:
+		if (e->key.keysym.sym == SDLK_ESCAPE) {
+			popup_window_close_all(m);
+			return;
+		}
+		break;
+	case SDL_MOUSEBUTTONDOWN:
+		if (!popup_window_hit(m, (int)cx, (int)cy)) {
+			popup_window_close_all(m);
+			return;
+		}
+		for (struct menu_window *cur = m; cur && cur->opened; cur = cur->child) {
+			popup_window_update(cur);
+		}
+		return;
+	case SDL_MOUSEBUTTONUP: {
+		struct menu_window *hit = popup_window_hit(m, (int)cx, (int)cy);
+		if (!hit) {
+			popup_window_close_all(m);
+			return;
+		}
+		popup_window_update(hit);
+		if (!hit->selected || !hit->selected->active)
+			return;
+		if (hit->selected->type == MENU_ENTRY_LABEL) {
+			struct menu_label label = hit->selected->label;
+			popup_window_close_all(m);
+			gfx_flush();
+			if (label.on_click)
+				label.on_click(label.data);
+			return;
+		} else if (hit->selected->type == MENU_ENTRY_RADIO) {
+			struct menu_radio radio = hit->selected->radio;
+			popup_window_close_all(m);
+			gfx_flush();
+			if (radio.on_click)
+				radio.on_click(radio.index, radio.data);
+			return;
+		}
+		return;
+	}
+	case SDL_MOUSEMOTION: {
+		struct menu_window *hit = popup_window_hit(m, (int)cx, (int)cy);
+		if (hit)
+			cancel_delayed_close(hit);
+		for (struct menu_window *cur = m; cur && cur->opened; cur = cur->child) {
+			popup_window_update(cur);
+		}
+		return;
+	}
+	}
+	return;
+#endif
 	switch (e->type) {
 	case SDL_WINDOWEVENT:
 		if (e->window.windowID != m->window_id)
@@ -739,6 +848,21 @@ static void popup_window_init(struct menu_window *w, struct menu *m, int x, int 
 	w->y = y;
 	w->selected = NULL;
 	calc_size(m, &w->width, &w->height, &w->text_x, &w->hotkey_x);
+#ifdef __EMSCRIPTEN__
+	if (w->x + w->width > gfx_view.w)
+		w->x = gfx_view.w - w->width;
+	if (w->y + w->height > gfx_view.h)
+		w->y = gfx_view.h - w->height;
+	if (w->x < 0) w->x = 0;
+	if (w->y < 0) w->y = 0;
+	w->window = NULL;
+	w->window_id = gfx.window_id;
+	w->renderer = gfx.renderer;
+	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, w->surface, 0, w->width, w->height,
+			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
+	SDL_CTOR(SDL_CreateTexture, w->texture, w->renderer, w->surface->format->format,
+			SDL_TEXTUREACCESS_STATIC, w->width, w->height);
+#else
 	SDL_CTOR(SDL_CreateWindow, w->window, "", x, y, w->width, w->height,
 			SDL_WINDOW_BORDERLESS
 			| SDL_WINDOW_POPUP_MENU
@@ -751,6 +875,7 @@ static void popup_window_init(struct menu_window *w, struct menu *m, int x, int 
 			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
 	SDL_CTOR(SDL_CreateTexture, w->texture, w->renderer, w->surface->format->format,
 			SDL_TEXTUREACCESS_STATIC, w->width, w->height);
+#endif
 	w->parent = NULL;
 	w->child = NULL;
 
@@ -762,6 +887,10 @@ static void popup_window_init(struct menu_window *w, struct menu *m, int x, int 
 	vector_foreach_p(e, m->entries) {
 		draw_entry(w, e, false);
 	}
+#ifdef __EMSCRIPTEN__
+	SDL_CALL(SDL_UpdateTexture, w->texture, NULL, w->surface->pixels, w->surface->pitch);
+	gfx_screen_dirty();
+#endif
 }
 
 static struct menu_window *popup_window_new(struct menu *menu, int x, int y)
@@ -793,6 +922,15 @@ static void run_delayed_open(struct popup_delayed_open *d)
 	}
 	int child_x = d->parent->x + d->parent->width - BORDER_SIZE;
 	int child_y;
+#ifdef __EMSCRIPTEN__
+	int cw = 0, ch = 0, dummy1 = 0, dummy2 = 0;
+	calc_size(d->menu, &cw, &ch, &dummy1, &dummy2);
+	if (child_x + cw > gfx_view.w) {
+		child_x = d->parent->x - cw + BORDER_SIZE;
+		if (child_x < 0) child_x = 0;
+	}
+	child_y = d->parent->y + d->entry->y - BORDER_SIZE;
+#else
 	if (wayland) {
 		child_y = d->entry->y - BORDER_SIZE;
 		// XXX: wayland window position is relative to whichever window currently has
@@ -809,6 +947,7 @@ static void run_delayed_open(struct popup_delayed_open *d)
 	} else {
 		child_y = d->parent->y + d->entry->y - BORDER_SIZE;
 	}
+#endif
 	struct menu_window *child = popup_window_new(d->menu, child_x, child_y);
 	child->opened = true;
 	child->parent = d->parent;
@@ -833,8 +972,19 @@ void popup_menu_run(struct menu *m, int x, int y)
 	cursor_unload();
 
 	w.opened = true;
+#ifdef __EMSCRIPTEN__
+	g_active_popup_root = &w;
+	gfx_screen_dirty();
+	gfx_flush();
+#endif
 	vm_timer_t timer = vm_timer_create();
 	while (w.opened) {
+#ifdef __EMSCRIPTEN__
+		if (retrom_check_pause_or_shutdown()) {
+			popup_window_close_all(&w);
+			sys_exit(0);
+		}
+#endif
 		uint32_t ticks = SDL_GetTicks();
 		for (int i = 0; i < POPUP_MAX_DELAYED; i++) {
 			struct popup_delayed_open *open = &delayed_opens[i];
@@ -856,10 +1006,19 @@ void popup_menu_run(struct menu *m, int x, int y)
 				popup_window_handle_event(&w, &e);
 			}
 		}
+#ifdef __EMSCRIPTEN__
+		gfx_flush();
+#else
 		gfx_update();
+#endif
 		vm_timer_tick(&timer, 16);
 	}
 
+#ifdef __EMSCRIPTEN__
+	g_active_popup_root = NULL;
+	gfx_screen_dirty();
+	gfx_flush();
+#endif
 	cursor_reload();
 	SDL_ShowCursor(cursor_state);
 }

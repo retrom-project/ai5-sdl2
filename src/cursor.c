@@ -29,6 +29,9 @@
 #include "cursor.h"
 #include "gfx_private.h"
 #include "input.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 #pragma pack(1)
 
@@ -838,6 +841,10 @@ static void cursor_fini(void)
 
 static uint32_t anim_cb(uint32_t interval, void *_)
 {
+#ifdef __EMSCRIPTEN__
+	if (retrom_is_shutting_down())
+		return 0;
+#endif
 	SDL_Event event = {0};
 	event.type = cursor_swap_event;
 	SDL_PushEvent(&event);
@@ -847,6 +854,9 @@ static uint32_t anim_cb(uint32_t interval, void *_)
 void cursor_init(const char *exe_path)
 {
 	system_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
+	if (!exe_path) {
+		return;
+	}
 
 	struct buffer buf;
 	struct vma *vma = NULL;
@@ -912,7 +922,9 @@ void cursor_init(const char *exe_path)
 		goto error;
 
 	read_cursors(&buf, root);
+#ifndef __EMSCRIPTEN__
 	atexit(cursor_fini);
+#endif
 
 	SDL_AddTimer(cursor_frame_time[0], anim_cb, NULL);
 
@@ -1000,15 +1012,36 @@ void cursor_hide(void)
 void cursor_set_pos(unsigned x, unsigned y)
 {
 	CURSOR_LOG("cursor_set_pos(%u,%u)", x, y);
+#ifdef __EMSCRIPTEN__
+	if (gfx_view.w > 1 && gfx_view.h > 1) {
+		uint32_t nx = x >= (unsigned)gfx_view.w ? 65535u : (uint32_t)(((uint64_t)x * 65535u) / (uint32_t)(gfx_view.w - 1));
+		uint32_t ny = y >= (unsigned)gfx_view.h ? 65535u : (uint32_t)(((uint64_t)y * 65535u) / (uint32_t)(gfx_view.h - 1));
+		retrom_set_dom_mouse_norm(nx, ny);
+	}
+	return;
+#else
 	if (config.no_warp_mouse)
 		return;
 	int wx, wy;
 	SDL_RenderLogicalToWindow(gfx.renderer, x, y, &wx, &wy);
 	SDL_WarpMouseInWindow(gfx.window, wx, wy);
+#endif
 }
 
 void cursor_get_pos(unsigned *x_out, unsigned *y_out)
 {
+#ifdef __EMSCRIPTEN__
+	uint32_t nx16 = 0, ny16 = 0;
+	if (retrom_get_dom_mouse_norm(&nx16, &ny16) && gfx_view.w > 0 && gfx_view.h > 0) {
+		unsigned cx = (unsigned)(((uint64_t)nx16 * (uint32_t)gfx_view.w) / 65536u);
+		unsigned cy = (unsigned)(((uint64_t)ny16 * (uint32_t)gfx_view.h) / 65536u);
+		if (cx >= (unsigned)gfx_view.w) cx = (unsigned)gfx_view.w - 1;
+		if (cy >= (unsigned)gfx_view.h) cy = (unsigned)gfx_view.h - 1;
+		*x_out = cx;
+		*y_out = cy;
+		return;
+	}
+#endif
 	int x, y;
 	SDL_GetMouseState(&x, &y);
 

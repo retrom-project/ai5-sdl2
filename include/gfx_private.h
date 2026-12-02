@@ -82,6 +82,12 @@ SDL_Surface *gfx_get_surface(unsigned i);
 SDL_Surface *gfx_get_overlay(int n);
 void _gfx_update_palette(int start, int n);
 void gfx_update_palette(int start, int n);
+#ifdef __EMSCRIPTEN__
+void gfx_flush(void);
+void popup_menu_draw_overlay(SDL_Renderer *renderer);
+void shuusaku_schedule_draw_overlay(SDL_Renderer *renderer);
+void shuusaku_status_draw_overlay(SDL_Renderer *renderer);
+#endif
 void _gfx_palette_crossfade(SDL_Color *new, unsigned start, unsigned n, unsigned ms);
 bool gfx_fill_clip(SDL_Surface *s, SDL_Rect *r);
 bool gfx_copy_clip(SDL_Surface *src, SDL_Rect *src_r, SDL_Surface *dst, SDL_Point *dst_p);

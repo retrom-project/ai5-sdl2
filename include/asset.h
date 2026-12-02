@@ -19,6 +19,7 @@
 
 #include <stdbool.h>
 
+struct archive;
 struct archive_data;
 
 enum asset_type {
@@ -40,6 +41,7 @@ enum asset_type {
 
 void asset_init(void);
 void asset_fini(void);
+struct archive *asset_get_archive(enum asset_type t);
 
 bool asset_set_voice_archive(const char *name);
 bool asset_set_voice2_archive(const char *name);

@@ -1,0 +1,43 @@
+/* Copyright (C) 2026 Retrom Project
+ *
+ * Dual Shift-JIS / GBK text encoding & auto-detection for AI5WIN scripts.
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ */
+
+#ifndef AI5_RETROM_ENCODING_H
+#define AI5_RETROM_ENCODING_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "nulib/string.h"
+
+struct archive;
+
+enum ai5_text_encoding {
+	AI5_ENC_AUTO = 0,
+	AI5_ENC_SJIS = 1,
+	AI5_ENC_GBK = 2,
+};
+
+void ai5_text_set_encoding(const char *name);
+enum ai5_text_encoding ai5_text_get_encoding(void);
+bool ai5_text_is_gbk(void);
+
+bool ai5_text_is_zenkaku(uint8_t b);
+bool ai5_text_is_hankaku(uint8_t b);
+const char *ai5_text_char2unicode(const char *str, int *ch);
+string ai5_text_to_utf8(const char *str, size_t len);
+bool ai5_text_is_opener(const char *ch);
+bool ai5_text_is_closer(const char *ch);
+
+/* Auto-detect SJIS vs GBK from MES archive samples when mode == AI5_ENC_AUTO. */
+void ai5_text_detect_from_archive(struct archive *arc);
+void ai5_text_detect_from_bytes(const uint8_t *data, size_t size);
+
+#endif /* AI5_RETROM_ENCODING_H */

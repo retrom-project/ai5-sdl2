@@ -17,6 +17,8 @@
 #ifndef AI5_SAVEDATA_H
 #define AI5_SAVEDATA_H
 
+void savedata_set_dir(const char *dir);
+
 /*
  * Read bytes from a save file into a buffer.
  * `off` is both a read offset into the file, and a write offset into the buffer.

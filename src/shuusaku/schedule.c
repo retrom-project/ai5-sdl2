@@ -326,6 +326,14 @@ void schedule_window_draw(void)
 
 void schedule_window_init(void)
 {
+#ifdef __EMSCRIPTEN__
+	schedule.window = NULL;
+	schedule.window_id = gfx.window_id;
+	schedule.renderer = gfx.renderer;
+	SDL_CTOR(SDL_CreateTexture, schedule.texture, schedule.renderer,
+			gfx.display->format->format, SDL_TEXTUREACCESS_STATIC,
+			SCHEDULE_WINDOW_W, SCHEDULE_WINDOW_H);
+#else
 	int x, y;
 	SDL_GetWindowPosition(gfx.window, &x, &y);
 	SDL_CTOR(SDL_CreateWindow, schedule.window, "スケジュール表",
@@ -339,6 +347,7 @@ void schedule_window_init(void)
 	SDL_CTOR(SDL_CreateTexture, schedule.texture, schedule.renderer,
 			gfx.display->format->format, SDL_TEXTUREACCESS_STATIC,
 			SCHEDULE_WINDOW_W, SCHEDULE_WINDOW_H);
+#endif
 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, schedule.parts, 0,
 			SCHEDULE_WINDOW_W, SCHEDULE_WINDOW_H,
 			GFX_INDEXED_BPP, GFX_INDEXED_FORMAT);
@@ -349,9 +358,11 @@ void schedule_window_init(void)
 			160, SCHEDULE_WINDOW_H,
 			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
 
+#ifndef __EMSCRIPTEN__
 	SDL_Surface *icon = icon_get(1);
 	if (icon)
 		SDL_SetWindowIcon(schedule.window, icon);
+#endif
 
 	// load UI parts
 	struct cg *cg = asset_cg_load("dialy.gpx");
@@ -398,10 +409,35 @@ static void update_time(void)
 
 static void schedule_close(void)
 {
+#ifdef __EMSCRIPTEN__
+	gfx_screen_dirty();
+#else
 	SDL_HideWindow(schedule.window);
+#endif
 	audio_sysse_play("se03.wav", 0);
 	schedule.open = false;
 }
+
+#ifdef __EMSCRIPTEN__
+#define SCHED_OVERLAY_X 0
+#define SCHED_OVERLAY_Y 89
+#define SCHED_OVERLAY_W 640
+#define SCHED_OVERLAY_H 301
+
+void shuusaku_schedule_draw_overlay(SDL_Renderer *renderer)
+{
+	if (!schedule.open || !schedule.texture)
+		return;
+	SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+	SDL_SetRenderDrawColor(renderer, 0, 0, 0, 180);
+	SDL_Rect bg = { 0, 0, gfx_view.w, gfx_view.h };
+	SDL_RenderFillRect(renderer, &bg);
+	SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+	SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
+	SDL_Rect dst = { SCHED_OVERLAY_X, SCHED_OVERLAY_Y, SCHED_OVERLAY_W, SCHED_OVERLAY_H };
+	SDL_RenderCopy(renderer, schedule.texture, NULL, &dst);
+}
+#endif
 
 bool shuusaku_subwindow_valid(void)
 {
@@ -413,6 +449,8 @@ bool shuusaku_subwindow_valid(void)
 		return false;
 	return true;
 }
+
+void schedule_window_update(void);
 
 void shuusaku_schedule_window_toggle(void)
 {
@@ -428,7 +466,11 @@ void shuusaku_schedule_window_toggle(void)
 			schedule.start_t = min(136, schedule.current_t) & ~1;
 		}
 		schedule_window_draw();
+#ifdef __EMSCRIPTEN__
+		schedule_window_update();
+#else
 		SDL_ShowWindow(schedule.window);
+#endif
 		audio_sysse_play("se02.wav", 0);
 	}
 }
@@ -443,9 +485,13 @@ void schedule_window_update(void)
 	}
 	SDL_CALL(SDL_UpdateTexture, schedule.texture, NULL, schedule.display->pixels,
 			schedule.display->pitch);
+#ifdef __EMSCRIPTEN__
+	gfx_screen_dirty();
+#else
 	SDL_CALL(SDL_RenderClear, schedule.renderer);
 	SDL_CALL(SDL_RenderCopy, schedule.renderer, schedule.texture, NULL, NULL);
 	SDL_RenderPresent(schedule.renderer);
+#endif
 }
 
 void shuusaku_schedule_update(void)
@@ -576,7 +622,9 @@ static void run_cam_event(struct sched_cam_event *ev)
 	SDL_Color gfx_palette[256];
 	memcpy(gfx_palette, gfx.palette, sizeof(gfx_palette));
 
+#ifndef __EMSCRIPTEN__
 	SDL_RaiseWindow(gfx.window);
+#endif
 
 	for (int i = 0; i < 3 && ev->entries[i].flag_no; i++) {
 		struct sched_cam_event_entry *e = &ev->entries[i];
@@ -714,6 +762,49 @@ bool shuusaku_schedule_window_event(SDL_Event *e)
 {
 	if (!schedule.open)
 		return false;
+#ifdef __EMSCRIPTEN__
+	switch (e->type) {
+	case SDL_KEYDOWN:
+		switch (e->key.keysym.sym) {
+		case SDLK_LEFT:
+			scroll_left();
+			return true;
+		case SDLK_RIGHT:
+			scroll_right();
+			return true;
+		case SDLK_ESCAPE:
+		case SDLK_SPACE:
+			shuusaku_schedule_window_toggle();
+			return true;
+		}
+		break;
+	case SDL_MOUSEBUTTONDOWN: {
+		if (e->button.windowID != gfx.window_id)
+			break;
+		unsigned cx = 0, cy = 0;
+		cursor_get_pos(&cx, &cy);
+		if (e->button.button != SDL_BUTTON_LEFT ||
+		    (int)cx < SCHED_OVERLAY_X || (int)cx >= SCHED_OVERLAY_X + SCHED_OVERLAY_W ||
+		    (int)cy < SCHED_OVERLAY_Y || (int)cy >= SCHED_OVERLAY_Y + SCHED_OVERLAY_H) {
+			shuusaku_schedule_window_toggle();
+			return true;
+		}
+		int sx = ((int)cx - SCHED_OVERLAY_X) * SCHEDULE_WINDOW_W / SCHED_OVERLAY_W;
+		int sy = ((int)cy - SCHED_OVERLAY_Y) * SCHEDULE_WINDOW_H / SCHED_OVERLAY_H;
+		schedule_mouse_down(sx, sy);
+		return true;
+	}
+	case SDL_MOUSEWHEEL:
+		if (e->wheel.windowID != gfx.window_id)
+			break;
+		if (e->wheel.y < 0)
+			scroll_right();
+		else if (e->wheel.y > 0)
+			scroll_left();
+		return true;
+	}
+	return false;
+#endif
 	switch (e->type) {
 	case SDL_WINDOWEVENT:
 		if (e->window.windowID != schedule.window_id)

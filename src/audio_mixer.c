@@ -14,10 +14,20 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <assert.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <sndfile.h>
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/proxying.h>
+#include <emscripten/threading.h>
+#include <emscripten/wasm_worker.h>
+#include <emscripten/webaudio.h>
+#include "retrom_host.h"
+#else
 #include <SDL.h>
+#endif
 
 #include "nulib.h"
 #include "ai5/arc.h"
@@ -35,7 +45,11 @@
 #define STS_MIXER_IMPLEMENTATION
 #include "sts_mixer.h"
 
+#ifdef __EMSCRIPTEN__
+#define CHUNK_SIZE 128
+#else
 #define CHUNK_SIZE 1024
+#endif
 
 struct fade {
 	atomic_bool fading;
@@ -91,7 +105,136 @@ static struct mixer *master = NULL;
 static struct mixer *mixers = NULL;
 static int nr_mixers = 0;
 
+#ifdef __EMSCRIPTEN__
+
+static emscripten_lock_t mixer_lock = EMSCRIPTEN_LOCK_T_STATIC_INITIALIZER;
+
+static void lock_mixer(void)
+{
+	emscripten_lock_waitinf_acquire(&mixer_lock);
+}
+
+static void unlock_mixer(void)
+{
+	emscripten_lock_release(&mixer_lock);
+}
+
+static EM_BOOL audio_callback(int num_inputs, const AudioSampleFrame *inputs, int num_outputs, AudioSampleFrame *outputs, int num_params, const AudioParamFrame *params, void *user_data)
+{
+	(void)num_inputs;
+	(void)inputs;
+	(void)num_params;
+	(void)params;
+	(void)user_data;
+	assert(num_outputs == 1);
+	if (retrom_is_shutting_down()) {
+		memset(outputs[0].data, 0, 256 * sizeof(float));
+		return EM_FALSE;
+	}
+	if (retrom_is_paused() || !master) {
+		memset(outputs[0].data, 0, 256 * sizeof(float));
+		return EM_TRUE;
+	}
+	float buf[128 * 2];
+	emscripten_lock_busyspin_waitinf_acquire(&mixer_lock);
+	memset(buf, 0, sizeof(buf));
+	sts_mixer_mix_audio(&master->mixer, buf, 128);
+	if (master->muted) {
+		memset(buf, 0, sizeof(buf));
+	}
+	emscripten_lock_release(&mixer_lock);
+
+	for (int i = 0; i < 128; i++) {
+		outputs[0].data[i] = buf[i * 2];
+		outputs[0].data[128 + i] = buf[i * 2 + 1];
+	}
+	return EM_TRUE;
+}
+
+static void aw_processor_created(EMSCRIPTEN_WEBAUDIO_T audio_context, EM_BOOL success, void *user_data)
+{
+	(void)user_data;
+	if (!success) {
+		WARNING("emscripten_create_wasm_audio_worklet_processor_async failed");
+		return;
+	}
+	int output_channel_counts[1] = { 2 };
+	EmscriptenAudioWorkletNodeCreateOptions options = {
+		.numberOfInputs = 0,
+		.numberOfOutputs = 1,
+		.outputChannelCounts = output_channel_counts
+	};
+	EMSCRIPTEN_AUDIO_WORKLET_NODE_T node =
+		emscripten_create_wasm_audio_worklet_node(
+			audio_context, "ai5_mixer", &options, &audio_callback, 0);
+	EM_ASM({
+		const audioWorkletNode = emscriptenGetAudioObject($0);
+		if (Module.shell && Module.shell.get_audio_dest_node) {
+			const dest = Module.shell.get_audio_dest_node();
+			if (dest) audioWorkletNode.connect(dest);
+		}
+	}, node);
+}
+
+static void aw_initialized(EMSCRIPTEN_WEBAUDIO_T audio_context, EM_BOOL success, void *user_data)
+{
+	(void)user_data;
+	if (!success) {
+		WARNING("emscripten_start_wasm_audio_worklet_thread_async failed");
+		return;
+	}
+	WebAudioWorkletProcessorCreateOptions opts = {
+		.name = "ai5_mixer",
+	};
+	emscripten_create_wasm_audio_worklet_processor_async(
+		audio_context, &opts, aw_processor_created, 0);
+}
+
+static int audio_device_query_rate(void)
+{
+	int rate = MAIN_THREAD_EM_ASM_INT({
+		if (Module.shell && Module.shell.get_audio_dest_node) {
+			const dest = Module.shell.get_audio_dest_node();
+			if (dest && dest.context && dest.context.sampleRate) {
+				return dest.context.sampleRate | 0;
+			}
+		}
+		return 44100;
+	});
+	return rate > 0 ? rate : 44100;
+}
+
+static void audio_device_start_mainthread(void *data)
+{
+	(void)data;
+	static uint8_t aw_stack[32 * 1024];
+	EMSCRIPTEN_WEBAUDIO_T context = EM_ASM_INT({
+		if (!Module.shell || !Module.shell.get_audio_dest_node)
+			return 0;
+		const dest = Module.shell.get_audio_dest_node();
+		if (!dest || !dest.context)
+			return 0;
+		return emscriptenRegisterAudioObject(dest.context);
+	});
+	if (context) {
+		emscripten_start_wasm_audio_worklet_thread_async(
+			context, aw_stack, sizeof(aw_stack), aw_initialized, 0);
+	}
+}
+
+static void audio_device_start(void)
+{
+	em_proxying_queue *q = emscripten_proxy_get_system_queue();
+	emscripten_proxy_async(q, emscripten_main_runtime_thread_id(), &audio_device_start_mainthread, NULL);
+}
+
+EM_JS_DEPS(ai5_audio_deps, "$emscriptenRegisterAudioObject,$emscriptenGetAudioObject");
+
+#else
+
 static SDL_AudioDeviceID audio_device = 0;
+#define lock_mixer() SDL_LockAudioDevice(audio_device)
+#define unlock_mixer() SDL_UnlockAudioDevice(audio_device)
 
 /*
  * The SDL2 audio callback.
@@ -103,6 +246,8 @@ static void audio_callback(void *data, Uint8 *stream, int len)
 		memset(stream, 0, len);
 	}
 }
+
+#endif
 
 /*
  * Seek to the specified position in the stream.
@@ -281,28 +426,28 @@ static int refill_mixer(sts_mixer_sample_t *sample, void *data)
 
 int mixer_stream_play(struct mixer_stream *ch)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	if (ch->voice >= 0) {
-		SDL_UnlockAudioDevice(audio_device);
+		unlock_mixer();
 		return 1;
 	}
 	memset(ch->data, 0, sizeof(ch->data));
 	ch->voice = sts_mixer_play_stream(&mixers[ch->mixer_no].mixer, &ch->stream, 1.0f);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
 int mixer_stream_stop(struct mixer_stream *ch)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	if (ch->voice < 0) {
-		SDL_UnlockAudioDevice(audio_device);
+		unlock_mixer();
 		return 1;
 	}
 	cb_seek(ch, 0);
 	sts_mixer_stop_voice(&mixers[ch->mixer_no].mixer, ch->voice);
 	ch->voice = -1;
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -313,9 +458,9 @@ int mixer_stream_is_playing(struct mixer_stream *ch)
 
 int mixer_stream_set_loop_count(struct mixer_stream *ch, int count)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	ch->loop_count = count;
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -326,25 +471,26 @@ int mixer_stream_get_loop_count(struct mixer_stream *ch)
 
 int mixer_stream_set_loop_start_pos(struct mixer_stream *ch, int pos)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	ch->loop_start = pos;
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
 int mixer_stream_set_loop_end_pos(struct mixer_stream *ch, int pos)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	ch->loop_end = pos;
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
 int mixer_stream_set_volume(struct mixer_stream *ch, int volume)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	ch->fade.fading = false;
 	ch->volume = max(0, min(100, volume));
+	unlock_mixer();
 	return 1;
 }
 
@@ -355,24 +501,24 @@ int mixer_stream_fade(struct mixer_stream *ch, int time, int volume, bool stop)
 	if (!time)
 		return mixer_stream_set_volume(ch, volume);
 
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	ch->fade.fading = true;
 	ch->fade.stop = stop;
 	ch->fade.frames = muldiv(time, ch->info.samplerate, 1000);
 	ch->fade.elapsed = 0;
 	ch->fade.start_volume = (float)ch->volume / 100.0;
 	ch->fade.end_volume = clamp(0.0f, 1.0f, (float)volume / 100.0f);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
 int mixer_stream_stop_fade(struct mixer_stream *ch)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	// XXX: we need to set the volume to end_volume and potentially stop the
 	//      stream here; better to let the callback do it
 	ch->fade.elapsed = ch->fade.frames;
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -421,9 +567,9 @@ int mixer_stream_get_sample_length(struct mixer_stream *ch)
 
 int mixer_stream_seek(struct mixer_stream *ch, int pos)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	int r = cb_seek(ch, muldiv(pos, ch->info.samplerate, 1000));
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return r;
 }
 
@@ -593,9 +739,14 @@ void mixer_init(void)
 	mixers[MIXER_VOICE].parent = master;
 	mixers[MIXER_VOICESUB].parent = master;
 
+	int sample_rate = 44100;
+#ifdef __EMSCRIPTEN__
+	sample_rate = audio_device_query_rate();
+#endif
+
 	// initialize mixers
 	for (int i = 0; i < nr_mixers; i++) {
-		sts_mixer_init(&mixers[i].mixer, 44100, STS_MIXER_SAMPLE_FORMAT_FLOAT);
+		sts_mixer_init(&mixers[i].mixer, sample_rate, STS_MIXER_SAMPLE_FORMAT_FLOAT);
 		mixers[i].mixer.gain = 1.0f;
 	}
 
@@ -605,24 +756,28 @@ void mixer_init(void)
 			continue;
 		mixers[i].stream.userdata = &mixers[i];
 		mixers[i].stream.callback = refill_mixer;
-		mixers[i].stream.sample.frequency = 44100;
+		mixers[i].stream.sample.frequency = sample_rate;
 		mixers[i].stream.sample.audio_format = STS_MIXER_SAMPLE_FORMAT_FLOAT;
 		mixers[i].stream.sample.length = CHUNK_SIZE * 2;
 		mixers[i].stream.sample.data = mixers[i].data;
 		mixers[i].voice = sts_mixer_play_stream(&mixers[i].parent->mixer, &mixers[i].stream, 1.0f);
 	}
 
+#ifdef __EMSCRIPTEN__
+	audio_device_start();
+#else
 	// initialize SDL audio
 	SDL_AudioSpec have;
 	SDL_AudioSpec want = {
 		.format = AUDIO_F32,
-		.freq = 44100,
+		.freq = sample_rate,
 		.channels = 2,
 		.samples = CHUNK_SIZE,
 		.callback = audio_callback,
 	};
 	audio_device = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
 	SDL_PauseAudioDevice(audio_device, 0);
+#endif
 }
 
 int mixer_get_numof(void)
@@ -651,9 +806,9 @@ int mixer_stop(int n)
 	if (n < 0 || n >= nr_mixers)
 		return 0;
 
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	sts_mixer_stop_all_voices(&mixers[n].mixer);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -661,9 +816,9 @@ int mixer_get_volume(int n, int *volume)
 {
 	if (n < 0 || n >= nr_mixers)
 		return 0;
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	*volume = clamp(0, 100, (int)(mixers[n].mixer.gain * 100));
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -671,10 +826,10 @@ int mixer_set_volume(int n, int volume)
 {
 	if (n < 0 || n >= nr_mixers)
 		return 0;
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	mixers[n].fade.fading = false;
 	mixers[n].mixer.gain = clamp(0.0f, 1.0f, (float)volume / 100.0f);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -687,14 +842,14 @@ int mixer_fade(int n, int time, int volume, bool stop)
 	if (n < 0 || n >= nr_mixers)
 		return 0;
 
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	mixers[n].fade.fading = true;
 	mixers[n].fade.stop = stop;
 	mixers[n].fade.frames = muldiv(time, mixers[n].stream.sample.frequency, 1000);
 	mixers[n].fade.elapsed = 0;
 	mixers[n].fade.start_volume = mixers[n].mixer.gain;
 	mixers[n].fade.end_volume = clamp(0.0f, 1.0f, (float)volume / 100.0f);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return 1;
 }
 
@@ -723,10 +878,10 @@ int mixer_set_mute(int n, int mute)
 
 int mixer_sts_stream_play(sts_mixer_stream_t* stream, int volume)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	float gain = clamp(0.0f, 1.0f, (float)volume / 100.0f);
 	int voice = sts_mixer_play_stream(&master->mixer, stream, gain);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return voice;
 }
 
@@ -734,15 +889,15 @@ bool mixer_sts_stream_set_volume(int voice, int volume)
 {
 	if (voice < 0 || voice >= STS_MIXER_VOICES)
 		return false;
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	master->mixer.voices[voice].gain = clamp(0.0f, 1.0f, (float)volume / 100.0f);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 	return true;
 }
 
 void mixer_sts_stream_stop(int voice)
 {
-	SDL_LockAudioDevice(audio_device);
+	lock_mixer();
 	sts_mixer_stop_voice(&master->mixer, voice);
-	SDL_UnlockAudioDevice(audio_device);
+	unlock_mixer();
 }

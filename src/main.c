@@ -14,8 +14,10 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <time.h>
 #include <sys/stat.h>
@@ -25,10 +27,12 @@
 #include <SDL.h>
 
 #include "ai5.h"
+#include "ai5/arc.h"
 #include "ai5/game.h"
 #include "nulib/file.h"
 #include "nulib/string.h"
 #include "nulib/utfsjis.h"
+#include "nulib/vector.h"
 
 #include "asset.h"
 #include "audio.h"
@@ -39,9 +43,18 @@
 #include "ini.h"
 #include "input.h"
 #include "memory.h"
+#include "retrom_encoding.h"
+#include "savedata.h"
 #include "vm.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#include "retrom_wasmfs.h"
+#endif
 
-#include "../version.h"
+#include "version.h"
+
+static bool cfg_has_itemwin = false;
+static bool cfg_has_shuusaku_env = false;
 
 #define DEFAULT_MSG_SKIP_DELAY 16
 struct config config = {
@@ -191,6 +204,7 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 		config->volume.voice = atoi(value);
 	} else if (MATCH("ENV", "KETTEI")) {
 		config->shuusaku.kettei = !!atoi(value);
+		cfg_has_shuusaku_env = true;
 	// [VOLUME] / [VOLUMEINFO]
 	} else if (MATCH("VOLUME", "MUSIC") || MATCH("VOLUMEINFO", "MUSIC")) {
 		config->volume.music = atoi(value);
@@ -210,8 +224,10 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 	// [ITEMWIN]
 	} else if (MATCH("ITEMWIN", "X")) {
 		config->itemwin.x = atoi(value);
+		cfg_has_itemwin = true;
 	} else if (MATCH("ITEMWIN", "Y")) {
 		config->itemwin.y = atoi(value);
+		cfg_has_itemwin = true;
 	// [AI5SDL2]
 	} else if (MATCH("AI5SDL2", "FONT")) {
 		config->font_path = strdup(value);
@@ -454,6 +470,204 @@ static bool set_game_from_config(void)
 	return true;
 }
 
+static bool archive_has_ext(const char *arc_name, const char *ext)
+{
+	if (!arc_name || !*arc_name)
+		return false;
+	char *path = path_get_icase(arc_name);
+	if (!path)
+		return false;
+	struct archive *ar = archive_open(path, ARCHIVE_RAW);
+	free(path);
+	if (!ar)
+		return false;
+	bool found = false;
+	size_t ext_len = strlen(ext);
+	unsigned nr = vector_length(ar->files);
+	for (unsigned i = 0; i < nr; i++) {
+		const char *name = vector_A(ar->files, i).name;
+		if (!name) continue;
+		size_t nlen = strlen(name);
+		if (nlen >= ext_len && !strcasecmp(name + nlen - ext_len, ext)) {
+			found = true;
+			break;
+		}
+	}
+	archive_close(ar);
+	return found;
+}
+
+static bool detect_game_structurally(const char *ini_name)
+{
+	const char *detected = NULL;
+	if (cfg_has_shuusaku_env ||
+	    (ini_name && (!strcasecmp(ini_name, "syuusaku.ini") || !strcasecmp(ini_name, "aiwin.ini")))) {
+		detected = "shuusaku";
+	} else if (cfg_has_itemwin) {
+		detected = "isaku";
+	} else {
+		char *ev_arc = path_get_icase("EVENT.ARC");
+		char *every_arc = path_get_icase("EVERY.ARC");
+		if (ev_arc && every_arc) {
+			detected = "kakyuusei";
+		}
+		free(ev_arc);
+		free(every_arc);
+	}
+
+	if (!detected) {
+		const char *bg_name = config.file.bg.name ? config.file.bg.name : "BG.ARC";
+		const char *data_name = config.file.data.name ? config.file.data.name : "DATA.ARC";
+		long long flag00_size = -1;
+		char *flag00 = path_get_icase("FLAG00");
+		if (flag00) {
+			ustat st;
+			if (!stat_utf8(flag00, &st)) {
+				flag00_size = (long long)st.st_size;
+			}
+			free(flag00);
+		}
+		if (archive_has_ext(bg_name, ".gpx")) {
+			detected = "shuusaku";
+		} else if (archive_has_ext(bg_name, ".gp8")) {
+			detected = "yuno";
+		} else if (archive_has_ext(bg_name, ".g16")) {
+			if (flag00_size == 4096) {
+				detected = "isaku";
+			} else if (flag00_size == 8192 || archive_has_ext(data_name, ".ccd") ||
+				   archive_has_ext(data_name, ".eve")) {
+				detected = "doukyuusei";
+			} else {
+				detected = "doukyuusei";
+			}
+		} else if (archive_has_ext(bg_name, ".gp4")) {
+			detected = "doukyuusei2";
+		} else if (archive_has_ext(bg_name, ".g24") || archive_has_ext(bg_name, ".g32")) {
+			detected = "aishimai";
+		} else if (archive_has_ext(bg_name, ".mmo")) {
+			sys_error("Unsupported AI5WIN 2006 (.MMO) engine variant");
+		}
+	}
+
+	if (!detected)
+		return false;
+	NOTICE("Structurally detected AI5WIN dialect: %s", detected);
+	set_game(detected);
+	return true;
+}
+
+struct ini_probe {
+	bool has_ai5_key;
+	char mes_arc[256];
+};
+
+static int ini_probe_handler(void *user, const char *section, const char *name, const char *value)
+{
+	struct ini_probe *p = user;
+	if (!strcasecmp(section, "FILE") && (!strcasecmp(name, "ARCMESNAME") || !strcasecmp(name, "MES"))) {
+		p->has_ai5_key = true;
+		snprintf(p->mes_arc, sizeof(p->mes_arc), "%s", value);
+	} else if (!strcasecmp(section, "CONFIG") && (!strcasecmp(name, "STARTMES") || !strcasecmp(name, "TITLE"))) {
+		p->has_ai5_key = true;
+	} else if (!strcasecmp(section, "ENV") && !strcasecmp(name, "KETTEI")) {
+		p->has_ai5_key = true;
+	}
+	return 1;
+}
+
+static bool probe_ini_file(const char *path, struct ini_probe *out)
+{
+	memset(out, 0, sizeof(*out));
+	if (ini_parse(path, ini_probe_handler, out) < 0)
+		return false;
+	return out->has_ai5_key;
+}
+
+static bool archive_file_exists_icase(const char *name)
+{
+	if (!name || !*name)
+		return false;
+	char *p = path_get_icase(name);
+	if (!p)
+		return false;
+	free(p);
+	return true;
+}
+
+static char *discover_game_ini(void)
+{
+	char *eng = path_get_icase("AI5ENG.INI");
+	if (eng) {
+		struct ini_probe pr;
+		if (probe_ini_file(eng, &pr) && (!pr.mes_arc[0] || archive_file_exists_icase(pr.mes_arc))) {
+			return eng;
+		}
+		free(eng);
+	}
+
+	/* Scan root directory for AI5WIN INI candidates. */
+	DIR *d = opendir(".");
+	if (!d)
+		return NULL;
+
+	char *base_ini = NULL;
+	char base_mes[256] = {0};
+	char *alt_ini = NULL;
+	char alt_mes[256] = {0};
+	char *first_ini = NULL;
+
+	struct dirent *ent;
+	while ((ent = readdir(d)) != NULL) {
+		const char *name = ent->d_name;
+		size_t nlen = strlen(name);
+		if (nlen < 5 || strcasecmp(name + nlen - 4, ".ini"))
+			continue;
+		if (!strcasecmp(name, "AI5SDL2.INI"))
+			continue;
+		struct ini_probe pr;
+		if (!probe_ini_file(name, &pr))
+			continue;
+		if (!first_ini) {
+			first_ini = xstrdup(name);
+		}
+		if (!strcasecmp(name, "AI5WIN.INI") || !strcasecmp(name, "syuusaku.ini") || !strcasecmp(name, "aiwin.ini")) {
+			if (!base_ini) {
+				base_ini = xstrdup(name);
+				snprintf(base_mes, sizeof(base_mes), "%s", pr.mes_arc);
+			}
+		} else if (pr.mes_arc[0] && archive_file_exists_icase(pr.mes_arc)) {
+			/* Prefer a localized INI whose MES archive exists and is distinct from MES.ARC/vMES.ARC. */
+			bool looks_localized = strcasecmp(pr.mes_arc, "MES.ARC") != 0 && strcasecmp(pr.mes_arc, "vMES.ARC") != 0;
+			if (!alt_ini || looks_localized) {
+				free(alt_ini);
+				alt_ini = xstrdup(name);
+				snprintf(alt_mes, sizeof(alt_mes), "%s", pr.mes_arc);
+			}
+		}
+	}
+	closedir(d);
+
+	/* If an alternate INI points to a distinct existing MES archive (e.g. CHS.ARC vs MES.ARC), prefer it. */
+	if (alt_ini && alt_mes[0]) {
+		if (!base_ini) {
+			/* If multiple non-AI5WIN INIs exist (e.g. Fanclub.ini + Hanclub.ini), prefer the localized one. */
+			free(first_ini);
+			return alt_ini;
+		}
+		if (strcasecmp(alt_mes, base_mes) != 0) {
+			free(base_ini);
+			free(first_ini);
+			return alt_ini;
+		}
+	}
+	free(alt_ini);
+	if (base_ini) {
+		free(first_ini);
+		return base_ini;
+	}
+	return first_ini;
+}
+
 enum {
 	LOPT_HELP = 256,
 	LOPT_VERSION,
@@ -462,12 +676,14 @@ enum {
 	LOPT_CONTROLLER_DISABLE,
 	LOPT_CONTROLLER_UI,
 	LOPT_DEBUG,
+	LOPT_ENCODING,
 	LOPT_FONT,
 	LOPT_FONT_FACE,
 	LOPT_GAME,
 	LOPT_MAP_NO_WALLSLIDE,
 	LOPT_NO_WARP_MOUSE,
 	LOPT_MSG_SKIP_DELAY,
+	LOPT_SAVE_DIR,
 	LOPT_TEXTHOOK_CLIPBOARD,
 	LOPT_TEXTHOOK_STDOUT,
 	LOPT_TRANSITION_SPEED,
@@ -479,13 +695,20 @@ static char saved_cwd[PATH_MAX];
 
 void restart(void)
 {
+#ifdef __EMSCRIPTEN__
+	sys_exit(0);
+#else
 	if (saved_cwd[0] && chdir(saved_cwd))
 		ERROR("chdir(\"%s\"): %s", saved_cwd, strerror(errno));
 	execv(saved_argv[0], saved_argv);
+#endif
 }
 
 int main(int argc, char *argv[])
 {
+#ifdef __EMSCRIPTEN__
+	retrom_wasmfs_init();
+#endif
 	saved_argc = argc;
 	saved_argv = argv;
 	if (!getcwd(saved_cwd, PATH_MAX)) {
@@ -506,11 +729,13 @@ int main(int argc, char *argv[])
 			{ "controller-disable", no_argument, 0, LOPT_CONTROLLER_DISABLE },
 			{ "controller-ui", no_argument, 0, LOPT_CONTROLLER_UI },
 			{ "debug", no_argument, 0, LOPT_DEBUG },
+			{ "encoding", required_argument, 0, LOPT_ENCODING },
 			{ "font", required_argument, 0, LOPT_FONT },
 			{ "font-face", required_argument, 0, LOPT_FONT_FACE },
 			{ "help", no_argument, 0, LOPT_HELP },
 			{ "msg-skip-delay", required_argument, 0, LOPT_MSG_SKIP_DELAY },
 			{ "no-warp-mouse", no_argument, 0, LOPT_NO_WARP_MOUSE },
+			{ "save-dir", required_argument, 0, LOPT_SAVE_DIR },
 			{ "texthook-clipboard", no_argument, 0, LOPT_TEXTHOOK_CLIPBOARD },
 			{ "texthook-stdout", no_argument, 0, LOPT_TEXTHOOK_STDOUT },
 			{ "transition-speed", required_argument, 0, LOPT_TRANSITION_SPEED },
@@ -569,6 +794,9 @@ int main(int argc, char *argv[])
 			debug_on_error = true;
 			debug_on_F12 = true;
 			break;
+		case LOPT_ENCODING:
+			ai5_text_set_encoding(optarg);
+			break;
 		case LOPT_FONT:
 			config.font_path = strdup(optarg);
 			break;
@@ -580,6 +808,9 @@ int main(int argc, char *argv[])
 			break;
 		case LOPT_NO_WARP_MOUSE:
 			config.no_warp_mouse = true;
+			break;
+		case LOPT_SAVE_DIR:
+			savedata_set_dir(optarg);
 			break;
 		case LOPT_TEXTHOOK_CLIPBOARD:
 			config.texthook_clipboard = true;
@@ -624,17 +855,12 @@ int main(int argc, char *argv[])
 
 	// get ini filename if not specified
 	if (!ini_name) {
-		// try AI5ENG.INI first (YU-NO Eng TL)
-		ini_name = path_get_icase("AI5ENG.INI");
-		if (!ini_name)
-			ini_name = path_get_icase("AI5WIN.INI");
-		if (!ini_name)
-			ini_name = path_get_icase("syuusaku.ini");
-		if (!ini_name)
-			ini_name = path_get_icase("aiwin.ini");
+		ini_name = discover_game_ini();
 	}
 	if (!ini_name)
 		usage_error("Couldn't find AI5WIN.INI (not a game directory?)");
+
+	NOTICE("Using INI file: %s", ini_name);
 
 	// parse ini file
 	if (ini_parse(ini_name, cfg_handler, &config) < 0)
@@ -643,13 +869,12 @@ int main(int argc, char *argv[])
 	// handle ini without title
 	if (!config.title) {
 		char *name = path_basename(ini_name);
-		// FIXME: other games probably use aiwin.ini
 		if (!strcasecmp(name, "syuusaku.ini") || !strcasecmp(name, "aiwin.ini")) {
 			config.title = string_new("臭作");
 		} else if (have_game) {
 			config.title = string_new(ai5_games[ai5_target_game].description);
 		} else {
-			usage_error("Unable to detect game, and --game option not given.");
+			config.title = string_new("");
 		}
 	}
 
@@ -663,10 +888,12 @@ int main(int argc, char *argv[])
 
 	string exe_name = file_replace_extension(ini_name, "EXE");
 	config.exe_path = path_get_icase(exe_name);
+	if (!config.exe_path)
+		config.exe_path = path_get_icase("AI5WIN.EXE");
 	string_free(exe_name);
-	free(ini_name);
 
-	if (!have_game && !set_game_from_config()) {
+	if (!have_game && !set_game_from_config() && !detect_game_structurally(ini_name)) {
+		free(ini_name);
 		usage();
 		puts("");
 		puts("Valid game names are:");
@@ -677,6 +904,7 @@ int main(int argc, char *argv[])
 		puts("");
 		sys_error("Error: No game specified");
 	}
+	free(ini_name);
 
 	if (!config.start_mes)
 		config.start_mes = string_new("START.MES");
@@ -693,6 +921,7 @@ int main(int argc, char *argv[])
 	// intitialize subsystems
 	srand(time(NULL));
 	asset_init();
+	ai5_text_detect_from_archive(asset_get_archive(ASSET_MES));
 	game->mem_init();
 	gfx_init(config.title);
 	gfx_text_init(config.font_path, config.font_face);
@@ -710,5 +939,8 @@ int main(int argc, char *argv[])
 	if (debug)
 		dbg_repl();
 	game->vm.exec();
+#ifdef __EMSCRIPTEN__
+	retrom_notify_exit(0);
+#endif
 	return 0;
 }

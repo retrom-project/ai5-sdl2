@@ -14,7 +14,9 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <ctype.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <errno.h>
 
@@ -26,6 +28,40 @@
 #include "memory.h"
 #include "savedata.h"
 #include "vm.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_wasmfs.h"
+#endif
+
+static char *custom_save_dir = NULL;
+
+void savedata_set_dir(const char *dir)
+{
+	free(custom_save_dir);
+	custom_save_dir = (dir && *dir) ? xstrdup(dir) : NULL;
+}
+
+static const char *get_save_dir(void)
+{
+	if (custom_save_dir)
+		return custom_save_dir;
+#ifdef __EMSCRIPTEN__
+	return "/save";
+#else
+	return NULL;
+#endif
+}
+
+static void build_save_path(char *out, size_t cap, const char *dir, const char *save_name)
+{
+	char lowered[256];
+	size_t i = 0;
+	for (; save_name[i] && i + 1 < sizeof(lowered); i++) {
+		unsigned char c = (unsigned char)save_name[i];
+		lowered[i] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
+	}
+	lowered[i] = '\0';
+	snprintf(out, cap, "%s/%s", dir, lowered);
+}
 
 static void close_save(FILE *f)
 {
@@ -34,9 +70,9 @@ static void close_save(FILE *f)
 }
 
 // XXX: Save files should be shipped with the game, but if not we create them.
-static void create_save(const char *save_name)
+static void create_save(const char *path)
 {
-	FILE *f = file_open_utf8(save_name, "wb");
+	FILE *f = file_open_utf8(path, "wb");
 	if (!f) {
 		WARNING("fopen: %s", strerror(errno));
 		return;
@@ -48,8 +84,60 @@ static void create_save(const char *save_name)
 	close_save(f);
 }
 
+static bool copy_baseline_save(const char *src_path, const char *dst_path)
+{
+	FILE *in = file_open_utf8(src_path, "rb");
+	if (!in)
+		return false;
+	FILE *out = file_open_utf8(dst_path, "wb");
+	if (!out) {
+		fclose(in);
+		return false;
+	}
+	uint8_t buf[MEMORY_MEM16_MAX_SIZE];
+	size_t n = fread(buf, 1, sizeof(buf), in);
+	if (n < game->mem16_size) {
+		memset(buf + n, 0, game->mem16_size - n);
+		n = game->mem16_size;
+	}
+	bool ok = fwrite(buf, 1, n, out) == n;
+	fclose(in);
+	close_save(out);
+	return ok;
+}
+
 static FILE *open_save(const char *save_name, const char *mode)
 {
+	const char *dir = get_save_dir();
+	if (dir) {
+		char save_path[1024];
+		build_save_path(save_path, sizeof(save_path), dir, save_name);
+		bool is_read_only = (mode[0] == 'r' && mode[1] != '+');
+		if (is_read_only) {
+			FILE *f = file_open_utf8(save_path, "rb");
+			if (f)
+				return f;
+			char *game_path = path_get_icase(save_name);
+			if (!game_path)
+				return NULL;
+			f = file_open_utf8(game_path, "rb");
+			free(game_path);
+			return f;
+		}
+		if (!file_exists(save_path)) {
+			char *game_path = path_get_icase(save_name);
+			if (game_path) {
+				if (!copy_baseline_save(game_path, save_path)) {
+					create_save(save_path);
+				}
+				free(game_path);
+			} else {
+				create_save(save_path);
+			}
+		}
+		return file_open_utf8(save_path, mode);
+	}
+
 	char *path = path_get_icase(save_name);
 	if (!path) {
 		create_save(save_name);
@@ -65,13 +153,13 @@ void savedata_read(const char *save_name, uint8_t *buf, uint32_t off, size_t siz
 {
 	FILE *f = open_save(save_name, "rb");
 	if (!f) {
-		WARNING("Failed to open save file \"%s\": %s", save_name, strerror(errno));
+		memset(buf + off, 0, size);
 		return;
 	}
 	if (off && fseek(f, off, SEEK_SET) < 0)
 		WARNING("fseek: %s", strerror(errno));
 	if (fread(buf + off, size, 1, f) != 1)
-		WARNING("fread: %s", strerror(errno));
+		memset(buf + off, 0, size);
 	close_save(f);
 }
 
@@ -89,6 +177,9 @@ void savedata_write(const char *save_name, const uint8_t *buf, uint32_t off, siz
 	if (fwrite(buf + off, size, 1, f) != 1)
 		WARNING("fwrite: %s", strerror(errno));
 	close_save(f);
+#ifdef __EMSCRIPTEN__
+	retrom_save_flush_all();
+#endif
 }
 
 void savedata_resume_load(const char *save_name)
@@ -164,6 +255,9 @@ void savedata_save_union_var4(const char *save_name)
 		WARNING("fwrite: %s", strerror(errno));
 end:
 	close_save(f);
+#ifdef __EMSCRIPTEN__
+	retrom_save_flush_all();
+#endif
 }
 
 void savedata_load_var4_slice(const char *save_name, unsigned from, unsigned to)

@@ -29,6 +29,9 @@
 #include "game.h"
 #include "gfx_private.h"
 #include "vm.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 #define gfx_decode_direct(color) _gfx_decode_direct(color, __func__)
 static inline SDL_Color _gfx_decode_direct(uint32_t color, const char *func)
@@ -42,16 +45,32 @@ static inline SDL_Color _gfx_decode_direct(uint32_t color, const char *func)
 
 void gfx_error_message(const char *message)
 {
+#ifdef __EMSCRIPTEN__
+	retrom_show_dialog(RETROM_DIALOG_ERROR, "Fatal Error - AI5-SDL2", message);
+#else
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Fatal Error - AI5-SDL2", message, gfx.window);
+#endif
 }
 
 void gfx_warning_message(const char *message)
 {
+#ifdef __EMSCRIPTEN__
+	retrom_show_dialog(RETROM_DIALOG_INFO, "Warning - AI5-SDL2", message);
+#else
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Warning - AI5-SDL2", message, gfx.window);
+#endif
 }
 
 bool gfx_confirm_quit(void)
 {
+#ifdef __EMSCRIPTEN__
+	return retrom_show_dialog(
+		RETROM_DIALOG_OK_CANCEL,
+		"Really Quit? - AI5-SDL2",
+		"Are you sure you want to quit?\n"
+		"Any unsaved progress will be lost.\n"
+		"Quit game?") != 0;
+#else
 	static const SDL_MessageBoxButtonData buttons[] = {
 		{ SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "OK" },
 		{ SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
@@ -71,6 +90,7 @@ bool gfx_confirm_quit(void)
 	if (SDL_ShowMessageBox(&mbox, &result))
 		WARNING("Error displaying message box: %s", SDL_GetError());
 	return result;
+#endif
 }
 
 struct gfx gfx = {0};
@@ -354,12 +374,18 @@ void gfx_init(const char *name)
 		gfx_view.w = game->surface_sizes[0].w;
 		gfx_view.h = game->surface_sizes[0].h;
 	}
+#ifdef __EMSCRIPTEN__
+	SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+	SDL_SetHint(SDL_HINT_EMSCRIPTEN_ASYNCIFY, "0");
+#endif
 	SDL_CALL(SDL_Init, SDL_INIT_VIDEO | SDL_INIT_TIMER);
-#ifndef USE_SDL_MIXER
+#if !defined(USE_SDL_MIXER) && !defined(__EMSCRIPTEN__)
 	SDL_CALL(SDL_InitSubSystem, SDL_INIT_AUDIO);
 #endif
+#ifndef __EMSCRIPTEN__
 	if (config.controller.enabled)
 		SDL_CALL(SDL_InitSubSystem, SDL_INIT_GAMECONTROLLER);
+#endif
 	SDL_CTOR(SDL_CreateWindow, gfx.window, title,
 			SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, gfx_view.w, gfx_view.h,
 			SDL_WINDOW_RESIZABLE);
@@ -368,9 +394,110 @@ void gfx_init(const char *name)
 	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
 	SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
 	gfx_init_window();
+#ifdef __EMSCRIPTEN__
+	retrom_notify_size(gfx_view.w, gfx_view.h);
+#else
 	atexit(gfx_fini);
+#endif
 }
 
+#ifdef __EMSCRIPTEN__
+static uint32_t g_last_present_ms = 0;
+
+static void gfx_present_composited(void)
+{
+	SDL_CALL(SDL_RenderClear, gfx.renderer);
+	SDL_CALL(SDL_RenderCopy, gfx.renderer, gfx.texture, NULL, NULL);
+	shuusaku_status_draw_overlay(gfx.renderer);
+	shuusaku_schedule_draw_overlay(gfx.renderer);
+	popup_menu_draw_overlay(gfx.renderer);
+	SDL_RenderPresent(gfx.renderer);
+	g_last_present_ms = SDL_GetTicks();
+	retrom_on_frame_presented();
+}
+
+void retrom_capture_main_surface(uint8_t **out_rgba, int *out_w, int *out_h)
+{
+	*out_rgba = NULL;
+	*out_w = 0;
+	*out_h = 0;
+	if (!gfx.display || gfx_view.w <= 0 || gfx_view.h <= 0)
+		return;
+	int w = gfx_view.w;
+	int h = gfx_view.h;
+	uint8_t *buf = malloc((size_t)w * (size_t)h * 4);
+	if (!buf)
+		return;
+	if (gfx.renderer && SDL_RenderReadPixels(gfx.renderer, NULL, SDL_PIXELFORMAT_ABGR8888, buf, w * 4) == 0) {
+		*out_rgba = buf;
+		*out_w = w;
+		*out_h = h;
+		return;
+	}
+	SDL_Surface *src = gfx.display;
+	for (int y = 0; y < h; y++) {
+		const uint8_t *sp = (const uint8_t *)src->pixels + y * src->pitch;
+		uint8_t *dp = buf + (size_t)y * (size_t)w * 4;
+		for (int x = 0; x < w; x++) {
+			dp[x * 4 + 0] = sp[x * 3 + 0];
+			dp[x * 4 + 1] = sp[x * 3 + 1];
+			dp[x * 4 + 2] = sp[x * 3 + 2];
+			dp[x * 4 + 3] = 255;
+		}
+	}
+	*out_rgba = buf;
+	*out_w = w;
+	*out_h = h;
+}
+
+static void gfx_update_impl(bool force)
+{
+	struct gfx_surface *screen = &gfx.surface[gfx.screen];
+	if (gfx.hidden || !screen->dirty) {
+		if (force) {
+			retrom_fulfill_screenshot_if_requested();
+		}
+		return;
+	}
+	uint32_t now = SDL_GetTicks();
+	if (!force && g_last_present_ms != 0 && (now - g_last_present_ms) < 12) {
+		return;
+	}
+	SDL_Rect dst_r = screen->damaged;
+	dst_r.y -= screen->src.y;
+	SDL_CALL(SDL_BlitSurface, screen->s, &screen->damaged, gfx.display, &dst_r);
+	for (int i = 0; i < GFX_NR_OVERLAYS; i++) {
+		if (gfx.overlay[i].s && gfx.overlay[i].enabled) {
+			SDL_CALL(SDL_BlitSurface, gfx.overlay[i].s, &screen->damaged,
+					gfx.display, &screen->damaged);
+		}
+	}
+	if (screen->scaled) {
+		SDL_Rect src = screen->src;
+		SDL_Rect dst = screen->dst;
+		SDL_CALL(SDL_FillRect, gfx.scaled_display, NULL, 0);
+		SDL_CALL(SDL_BlitScaled, gfx.display, &src, gfx.scaled_display, &dst);
+		SDL_CALL(SDL_UpdateTexture, gfx.texture, NULL, gfx.scaled_display->pixels,
+				gfx.scaled_display->pitch);
+	} else {
+		uint8_t *p = (uint8_t *)gfx.display->pixels + dst_r.y * gfx.display->pitch
+			+ dst_r.x * gfx.display->format->BytesPerPixel;
+		SDL_CALL(SDL_UpdateTexture, gfx.texture, &dst_r, p, gfx.display->pitch);
+	}
+	gfx_present_composited();
+	gfx_clean(gfx.screen);
+}
+
+void gfx_update(void)
+{
+	gfx_update_impl(false);
+}
+
+void gfx_flush(void)
+{
+	gfx_update_impl(true);
+}
+#else
 void gfx_update(void)
 {
 	struct gfx_surface *screen = &gfx.surface[gfx.screen];
@@ -403,6 +530,7 @@ void gfx_update(void)
 	SDL_RenderPresent(gfx.renderer);
 	gfx_clean(gfx.screen);
 }
+#endif
 
 void gfx_display_freeze(void)
 {
@@ -441,12 +569,17 @@ void _gfx_display_fade_out(uint32_t vm_color, unsigned ms, bool(*cb)(void))
 	SDL_CALL(SDL_SetTextureBlendMode, mask, SDL_BLENDMODE_BLEND);
 
 	vm_timer_t timer = vm_timer_create();
+	if (step <= 0) step = 1;
 	for (int i = 0; i < 256; i += step) {
 		SDL_CALL(SDL_SetTextureAlphaMod, mask, i);
 		SDL_CALL(SDL_RenderClear, gfx.renderer);
 		SDL_CALL(SDL_RenderCopy, gfx.renderer, gfx.texture, NULL, NULL);
 		SDL_CALL(SDL_RenderCopy, gfx.renderer, mask, NULL, NULL);
 		SDL_RenderPresent(gfx.renderer);
+#ifdef __EMSCRIPTEN__
+		g_last_present_ms = SDL_GetTicks();
+		retrom_on_frame_presented();
+#endif
 
 		vm_peek();
 		vm_timer_tick(&timer, FADE_FRAME_TIME);
@@ -458,6 +591,11 @@ void _gfx_display_fade_out(uint32_t vm_color, unsigned ms, bool(*cb)(void))
 	SDL_CALL(SDL_RenderClear, gfx.renderer);
 	SDL_CALL(SDL_RenderCopy, gfx.renderer, mask, NULL, NULL);
 	SDL_RenderPresent(gfx.renderer);
+	SDL_DestroyTexture(mask);
+#ifdef __EMSCRIPTEN__
+	g_last_present_ms = SDL_GetTicks();
+	retrom_on_frame_presented();
+#endif
 }
 
 void gfx_display_fade_out(uint32_t vm_color, unsigned ms)
@@ -470,6 +608,7 @@ void _gfx_display_fade_in(unsigned ms, bool(*cb)(void))
 	GFX_LOG("gfx_display_fade_in(%u)", ms);
 
 	int step = roundf(256.f / ((ms * config.transition_speed) / FADE_FRAME_TIME));
+	if (step <= 0) step = 1;
 	SDL_Texture *mask = gfx_create_texture(gfx_view.w, gfx_view.h);
 	SDL_CALL(SDL_UpdateTexture, mask, NULL, gfx.display->pixels, gfx.display->pitch);
 	SDL_CALL(SDL_SetTextureBlendMode, mask, SDL_BLENDMODE_BLEND);
@@ -484,6 +623,10 @@ void _gfx_display_fade_in(unsigned ms, bool(*cb)(void))
 		SDL_CALL(SDL_RenderCopy, gfx.renderer, gfx.texture, NULL, NULL);
 		SDL_CALL(SDL_RenderCopy, gfx.renderer, mask, NULL, NULL);
 		SDL_RenderPresent(gfx.renderer);
+#ifdef __EMSCRIPTEN__
+		g_last_present_ms = SDL_GetTicks();
+		retrom_on_frame_presented();
+#endif
 
 		vm_peek();
 		vm_timer_tick(&timer, FADE_FRAME_TIME);
@@ -494,6 +637,11 @@ void _gfx_display_fade_in(unsigned ms, bool(*cb)(void))
 	SDL_CALL(SDL_RenderClear, gfx.renderer);
 	SDL_CALL(SDL_RenderCopy, gfx.renderer, gfx.texture, NULL, NULL);
 	SDL_RenderPresent(gfx.renderer);
+	SDL_DestroyTexture(mask);
+#ifdef __EMSCRIPTEN__
+	g_last_present_ms = SDL_GetTicks();
+	retrom_on_frame_presented();
+#endif
 
 	gfx.hidden = false;
 	gfx_screen_dirty();
@@ -676,7 +824,7 @@ static void _gfx_palette_crossfade_colors(SDL_Color *new, SDL_Color *old, uint8_
 
 		// update
 		vm_peek();
-		SDL_Delay(FADE_FRAME_TIME);
+		vm_delay((int)FADE_FRAME_TIME);
 		t = vm_get_ticks() - start_t;
 
 		if (cb && !cb(rate, data))
@@ -690,7 +838,11 @@ static void _gfx_palette_crossfade_colors(SDL_Color *new, SDL_Color *old, uint8_
 		gfx.palette[c].b = new[c].b;
 	}
 	gfx_update_palette(0, max_color+1);
+#ifdef __EMSCRIPTEN__
+	gfx_flush();
+#else
 	gfx_update();
+#endif
 }
 
 void gfx_crossfade_colors(uint8_t *pal, uint8_t *colors_in, unsigned nr_colors_in,

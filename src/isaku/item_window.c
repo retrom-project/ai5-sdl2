@@ -114,6 +114,8 @@ void isaku_item_window_toggle(void)
 			SDL_HideWindow(item_window.window);
 		isaku_builtin_se_play("wincls.wav");
 		item_window.opened = false;
+		item_window.lmb_down = false;
+		item_window.rmb_down = false;
 	} else {
 		if (item_window.use_overlay)
 			gfx_overlay_enable(1);
@@ -267,7 +269,10 @@ void isaku_item_window_get_cursor_pos(int *x, int *y)
 		*x = ITEM_WINDOW_W;
 		*y = ITEM_WINDOW_H;
 	} else if (item_window.use_overlay) {
-		SDL_GetMouseState(x, y);
+		unsigned cx = 0, cy = 0;
+		cursor_get_pos(&cx, &cy);
+		*x = (int)cx;
+		*y = (int)cy;
 		if (*x < OVERLAY_X)
 			*x = ITEM_WINDOW_W;
 		if (*y < OVERLAY_Y)

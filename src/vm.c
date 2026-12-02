@@ -40,8 +40,12 @@
 #include "input.h"
 #include "memory.h"
 #include "menu.h"
+#include "retrom_encoding.h"
 #include "texthook.h"
 #include "vm_private.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 
 struct vm vm = {0};
 struct memory memory = {0};
@@ -505,7 +509,7 @@ void vm_draw_text(const char *text, unsigned mult)
 	bool last_char_is_close = false;
 	while (*text) {
 		int ch;
-		bool zenkaku = SJIS_2BYTE(*text);
+		bool zenkaku = ai5_text_is_zenkaku((uint8_t)*text);
 		uint16_t this_char_space = zenkaku ? (char_space / mult): (char_space / (mult * 2));
 		uint16_t this_x = x;
 		if (x + (han_line_breaks ? this_char_space : char_space) > end_x) {
@@ -514,14 +518,14 @@ void vm_draw_text(const char *text, unsigned mult)
 		}
 
 		// opener at end of line: drop to next line
-		if (x + this_char_space * 2 > end_x && char_is_opener(text)) {
+		if (x + this_char_space * 2 > end_x && ai5_text_is_opener(text)) {
 			x = start_x;
 			y += line_space;
 		}
 
 		// closer at start of line: go to last column of previous line
 		// (game allows some extra space for this)
-		if (x == start_x && !last_char_is_close && char_is_closer(text)) {
+		if (x == start_x && !last_char_is_close && ai5_text_is_closer(text)) {
 			x = this_x;
 			y -= line_space;
 			last_char_is_close = true;
@@ -529,7 +533,7 @@ void vm_draw_text(const char *text, unsigned mult)
 			last_char_is_close = false;
 		}
 
-		text = sjis_char2unicode(text, &ch);
+		text = ai5_text_char2unicode(text, &ch);
 		gfx_text_draw_glyph(x * mult, y, surface, ch);
 		x += this_char_space;
 	}
@@ -542,7 +546,7 @@ static void read_zenkaku(char *str)
 	uint8_t c;
 	int str_i = 0;
 	while ((c = vm_peek_byte())) {
-		if (unlikely(!mes_char_is_zenkaku(c)))
+		if (unlikely(!ai5_text_is_zenkaku(c)))
 			goto unterminated;
 		str[str_i++] = vm_read_byte();
 		str[str_i++] = vm_read_byte();
@@ -557,7 +561,7 @@ static void read_hankaku(char *str)
 	uint8_t c;
 	int str_i = 0;
 	while ((c = vm_peek_byte())) {
-		if (unlikely(!mes_char_is_hankaku(c)))
+		if (unlikely(!ai5_text_is_hankaku(c)))
 			goto unterminated;
 		str[str_i++] = c;
 		vm_read_byte();
@@ -1204,7 +1208,7 @@ retry:
 			op = dbg_handle_breakpoint((vm.ip.code + vm.ip.ptr - 1) - memory_raw);
 			goto retry;
 		}
-		if (mes_char_is_hankaku(op)) {
+		if (ai5_text_is_hankaku(op)) {
 			if (game->unprefixed_han)
 				game->unprefixed_han();
 			else
