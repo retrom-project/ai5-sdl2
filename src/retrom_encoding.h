@@ -33,6 +33,7 @@ bool ai5_text_is_zenkaku(uint8_t b);
 bool ai5_text_is_hankaku(uint8_t b);
 const char *ai5_text_char2unicode(const char *str, int *ch);
 string ai5_text_to_utf8(const char *str, size_t len);
+size_t ai5_text_from_utf8_zenkaku(const char *utf8, uint8_t *dst, size_t max_chars);
 bool ai5_text_is_opener(const char *ch);
 bool ai5_text_is_closer(const char *ch);
 

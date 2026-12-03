@@ -23,6 +23,7 @@
 #include "popup_menu.h"
 #include "vm.h"
 #ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
 #include "retrom_host.h"
 #endif
 
@@ -998,6 +999,9 @@ void popup_menu_run(struct menu *m, int x, int y)
 				close->t = 0;
 			}
 		}
+#ifdef __EMSCRIPTEN__
+		emscripten_current_thread_process_queued_calls();
+#endif
 		SDL_Event e;
 		while (SDL_PollEvent(&e)) {
 			if (e.type == SDL_WINDOWEVENT && e.window.windowID == gfx.window_id) {

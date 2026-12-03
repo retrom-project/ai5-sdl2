@@ -34,6 +34,10 @@
 #include "input.h"
 #include "map.h"
 #include "movie.h"
+#include "retrom_encoding.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -242,7 +246,10 @@ static void doukyuusei_audio_se_play_sync(const char *name, unsigned ch)
 	while (audio_is_playing(AUDIO_CH_SE(ch))) {
 		if (input_down(INPUT_SHIFT)) {
 			audio_se_stop(ch);
+			break;
 		}
+		vm_peek();
+		vm_delay(16);
 	}
 }
 
@@ -795,34 +802,145 @@ static void util_load_name(struct param_list *params)
 	savedata_read(_sys_save_name(0), memory_raw, HEAP_OFF, 20);
 }
 
+static bool doukyuusei_ime_open = true;
+static bool doukyuusei_ime_started = false;
+static bool doukyuusei_ime_finished = false;
+static int doukyuusei_ime_cancel_stage = 0; /* 0=none, 1=enter PROC 111, 2=exit PROC 111 */
+
 static void util_IME_enable(struct param_list *params)
 {
-	// TODO
-	WARNING("Util.IME_enable not implemented");
+	(void)params;
+	doukyuusei_ime_open = true;
 }
 
 static void util_IME_disable(struct param_list *params)
 {
-	// TODO
-	WARNING("Util.IME_disable not implemented");
+	(void)params;
+	doukyuusei_ime_open = false;
+	doukyuusei_ime_started = false;
+	doukyuusei_ime_finished = false;
+	doukyuusei_ime_cancel_stage = 0;
+}
+
+static void util_IME_get_composition_finished(struct param_list *params)
+{
+	(void)params;
+	if (doukyuusei_ime_finished) {
+		doukyuusei_ime_finished = false;
+		doukyuusei_ime_started = false;
+		doukyuusei_ime_cancel_stage = 0;
+		mem_set_var32(18, 1);
+	} else {
+		mem_set_var32(18, 0);
+	}
+}
+
+static void util_IME_clear(struct param_list *params)
+{
+	(void)params;
+	if (doukyuusei_ime_finished || doukyuusei_ime_cancel_stage == 2) {
+		/* PROC 111 calls UTIL(24) before UTIL(23); preserve pending commit/cancel handoff. */
+		return;
+	}
+	memset(memory_raw + HEAP_OFF + 20, 0, 20);
+	doukyuusei_ime_started = false;
+	doukyuusei_ime_cancel_stage = 0;
 }
 
 static void util_IME_get_composition_started(struct param_list *params)
 {
-	// TODO
-	mem_set_var32(18, 0);
+	(void)params;
+	if (doukyuusei_ime_cancel_stage == 1) {
+		doukyuusei_ime_cancel_stage = 2;
+		mem_set_var32(18, 1);
+		return;
+	}
+	if (doukyuusei_ime_cancel_stage == 2) {
+		doukyuusei_ime_cancel_stage = 0;
+		doukyuusei_ime_started = false;
+		mem_set_var32(18, 0);
+		return;
+	}
+	mem_set_var32(18, doukyuusei_ime_started ? 1 : 0);
+}
+
+static void util_IME_set_composition_mode(struct param_list *params)
+{
+	bool enable = params->nr_params > 1 && vm_expr_param(params, 1) != 0;
+	if (!enable) {
+		doukyuusei_ime_started = false;
+		doukyuusei_ime_finished = false;
+		doukyuusei_ime_cancel_stage = 0;
+	}
+}
+
+static void util_IME_start_input(struct param_list *params)
+{
+	(void)params;
+#ifdef __EMSCRIPTEN__
+	unsigned max_chars = mem_get_var4(11);
+	if (max_chars == 0 || max_chars > 9)
+		max_chars = 5;
+
+	size_t cur_bytes = strnlen((const char *)(memory_raw + HEAP_OFF), max_chars * 2);
+	string utf8_init = ai5_text_to_utf8((const char *)(memory_raw + HEAP_OFF), cur_bytes);
+	const char *init_p = utf8_init ? utf8_init : "";
+	size_t init_len = strlen(init_p);
+	while (init_len >= 3 && (uint8_t)init_p[0] == 0xE3 && (uint8_t)init_p[1] == 0x80 && (uint8_t)init_p[2] == 0x80) {
+		init_p += 3;
+		init_len -= 3;
+	}
+	char trimmed[128];
+	if (init_len >= sizeof(trimmed))
+		init_len = sizeof(trimmed) - 1;
+	memcpy(trimmed, init_p, init_len);
+	trimmed[init_len] = '\0';
+	while (init_len >= 3 && (uint8_t)trimmed[init_len - 3] == 0xE3 &&
+	       (uint8_t)trimmed[init_len - 2] == 0x80 && (uint8_t)trimmed[init_len - 1] == 0x80) {
+		init_len -= 3;
+		trimmed[init_len] = '\0';
+	}
+	if (utf8_init)
+		string_free(utf8_init);
+
+	char input_utf8[256] = {0};
+	bool accepted = retrom_show_text_dialog(
+			"Direct Name Input",
+			trimmed,
+			(int)max_chars,
+			input_utf8,
+			sizeof(input_utf8));
+
+	if (accepted && input_utf8[0] != '\0') {
+		uint8_t encoded[20] = {0};
+		size_t nchars = ai5_text_from_utf8_zenkaku(input_utf8, encoded, max_chars);
+		if (nchars > 0) {
+			memset(memory_raw + HEAP_OFF, 0, 20);
+			memset(memory_raw + HEAP_OFF + 20, 0, 20);
+			memcpy(memory_raw + HEAP_OFF + 20, encoded, nchars * 2);
+			mem_set_var32(2, 0);
+			doukyuusei_ime_started = true;
+			doukyuusei_ime_finished = true;
+			doukyuusei_ime_cancel_stage = 0;
+			return;
+		}
+	}
+#endif
+	/* Cancelled or empty input: drive PROC 111 clean exit to restore the IME button state. */
+	doukyuusei_ime_started = true;
+	doukyuusei_ime_finished = false;
+	doukyuusei_ime_cancel_stage = 1;
 }
 
 static void util_IME_get_open(struct param_list *params)
 {
-	// TODO
-	mem_set_var32(18, 0);
+	(void)params;
+	mem_set_var32(18, doukyuusei_ime_open ? 1 : 0);
 }
 
 static void util_IME_set_open(struct param_list *params)
 {
-	// TODO
-	//WARNING("Util.IME_set_open not implemented");
+	doukyuusei_ime_open = params->nr_params > 1 && vm_expr_param(params, 1) != 0;
 }
 
 static void util_get_backspace(struct param_list *params)
@@ -1441,13 +1559,13 @@ struct game game_doukyuusei = {
 		[20] = util_IME_disable,
 		[21] = util_IME_get_open,
 		[22] = util_IME_set_open,
-		[23] = NULL, // TODO IME? (NAME.MES)
-		[24] = NULL, // TODO IME? (NAME.MES)
+		[23] = util_IME_get_composition_finished,
+		[24] = util_IME_clear,
 		[25] = util_IME_get_composition_started,
-		[26] = NULL, // TODO IME? (NAME.MES)
+		[26] = util_IME_set_composition_mode,
 		[69] = util_get_backspace,
 		[70] = util_get_backspace2,
-		[71] = NULL, // TODO IME? (NAME.MES)
+		[71] = util_IME_start_input,
 		[100] = util_save_var4,
 		[200] = util_misa_train_in,
 		[201] = util_misa_train_out,

@@ -25,6 +25,7 @@
 #include "gfx_private.h"
 #include "vm.h"
 #ifdef __EMSCRIPTEN__
+#include <emscripten/threading.h>
 #include "retrom_host.h"
 #endif
 
@@ -61,6 +62,9 @@ static uint32_t key_down_timestamp[INPUT_NR_INPUTS] = {0};
 static uint32_t key_latched_timestamp[INPUT_NR_INPUTS] = {0};
 static bool key_latched[INPUT_NR_INPUTS] = {0};
 static bool key_down[INPUT_NR_INPUTS] = {0};
+#ifdef __EMSCRIPTEN__
+static uint32_t g_input_poll_spin = 0;
+#endif
 
 uint32_t cursor_swap_event = 0;
 
@@ -347,6 +351,11 @@ void handle_events(void)
 	if (retrom_check_pause_or_shutdown()) {
 		sys_exit(0);
 	}
+	/* Under -sPROXY_TO_PTHREAD=1, SDL2's Emscripten_PumpEvents is a no-op and
+	 * DOM input callbacks are proxied to this pthread's system queue. Drain
+	 * them here so scripts polling input without vm_delay() still receive
+	 * mouseup/keyup/keydown events. */
+	emscripten_current_thread_process_queued_calls();
 	uint32_t gp_latched = retrom_consume_gamepad_latched_mask();
 	if (gp_latched) {
 		uint32_t now = SDL_GetTicks();
@@ -368,6 +377,7 @@ void handle_events(void)
 	SDL_Event e;
 	while (SDL_PollEvent(&e)) {
 #ifdef __EMSCRIPTEN__
+		g_input_poll_spin = 0;
 		if (e.type == SDL_QUIT) {
 			sys_exit(0);
 		}
@@ -442,6 +452,7 @@ void handle_events(void)
 void vm_delay(int ms)
 {
 #ifdef __EMSCRIPTEN__
+	g_input_poll_spin = 0;
 	gfx_flush();
 	retrom_sleep_ms(ms);
 	if (retrom_is_shutting_down()) {
@@ -512,6 +523,19 @@ static bool analog_dpad_down(float x, float y, enum input_event_type type)
 bool input_down(enum input_event_type type)
 {
 	assert(type >= 0 && type < INPUT_NR_INPUTS);
+#ifdef __EMSCRIPTEN__
+	/* Tight bytecode/C busy-wait loops (e.g. waiting for mouseup or click via
+	 * System.check_input without vm_delay) would otherwise spin at 100% CPU.
+	 * Yield briefly after repeated un-paced polls while keeping input latency <= 1ms. */
+	if (++g_input_poll_spin >= 16) {
+		g_input_poll_spin = 0;
+		gfx_update();
+		retrom_sleep_ms(1);
+		if (retrom_is_shutting_down()) {
+			sys_exit(0);
+		}
+	}
+#endif
 	handle_events();
 	if (key_down[type]) {
 		key_latched[type] = false;

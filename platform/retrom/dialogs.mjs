@@ -70,6 +70,12 @@ export function createDialogController(doc, resolveChoice, resolveText) {
     const dialog = doc.createElement("dialog");
     dialog.dataset.ai5Dialog = String(kind);
     dialog.style.cssText = DIALOG_CSS;
+    const stopPropagation = (event) => {
+      event.stopPropagation();
+    };
+    for (const evType of ["keydown", "keyup", "keypress", "mousedown", "mouseup", "pointerdown", "pointerup", "click"]) {
+      dialog.addEventListener(evType, stopPropagation);
+    }
 
     const heading = doc.createElement("h2");
     heading.textContent = titleText || "AI5-SDL2";
@@ -122,9 +128,15 @@ export function createDialogController(doc, resolveChoice, resolveText) {
     const dialog = doc.createElement("dialog");
     dialog.dataset.ai5Dialog = "text";
     dialog.style.cssText = DIALOG_CSS;
+    const stopPropagation = (event) => {
+      event.stopPropagation();
+    };
+    for (const evType of ["keydown", "keyup", "keypress", "mousedown", "mouseup", "pointerdown", "pointerup", "click"]) {
+      dialog.addEventListener(evType, stopPropagation);
+    }
 
-    const form = doc.createElement("form");
-    form.style.cssText = "margin:0;display:flex;flex-direction:column;gap:14px";
+    const container = doc.createElement("div");
+    container.style.cssText = "margin:0;display:flex;flex-direction:column;gap:14px";
 
     const heading = doc.createElement("h2");
     heading.textContent = titleText || "Text Input";
@@ -161,10 +173,18 @@ export function createDialogController(doc, resolveChoice, resolveText) {
       finish(false, "");
     });
 
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        finish(true, input.value);
+      }
+    });
+
     const okBtn = doc.createElement("button");
-    okBtn.type = "submit";
+    okBtn.type = "button";
     okBtn.textContent = "OK";
     okBtn.style.cssText = PRIMARY_BTN_CSS;
+    okBtn.addEventListener("click", () => finish(true, input.value));
 
     const cancelBtn = doc.createElement("button");
     cancelBtn.type = "button";
@@ -172,14 +192,9 @@ export function createDialogController(doc, resolveChoice, resolveText) {
     cancelBtn.style.cssText = SECONDARY_BTN_CSS;
     cancelBtn.addEventListener("click", () => finish(false, ""));
 
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      finish(true, input.value);
-    });
-
     actions.append(okBtn, cancelBtn);
-    form.append(heading, input, actions);
-    dialog.append(form);
+    container.append(heading, input, actions);
+    dialog.append(container);
     doc.body.append(dialog);
     if (typeof dialog.showModal === "function") {
       dialog.showModal();

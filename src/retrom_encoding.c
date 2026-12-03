@@ -129,6 +129,106 @@ string ai5_text_to_utf8(const char *str, size_t len)
 	return out;
 }
 
+static bool unicode_to_gbk_zenkaku(uint32_t cp, uint8_t *b0, uint8_t *b1)
+{
+	if (cp == 0x20 || cp == 0x3000) {
+		*b0 = 0xA1;
+		*b1 = 0xA1;
+		return true;
+	}
+	if (cp >= 0x21 && cp <= 0x7E) {
+		*b0 = 0xA3;
+		*b1 = (uint8_t)(0x80 + cp);
+		return true;
+	}
+	if (cp > 0xFFFF)
+		return false;
+	for (unsigned i = 0; i < 0x7E; i++) {
+		for (unsigned j = 0; j < 0xBF; j++) {
+			if (j == 0x3F)
+				continue;
+			if (ai5_gbk_to_unicode[i][j] == (uint16_t)cp) {
+				*b0 = (uint8_t)(0x81 + i);
+				*b1 = (uint8_t)(0x40 + j);
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool unicode_to_sjis_zenkaku(uint32_t cp, uint8_t *b0, uint8_t *b1)
+{
+	if (cp == 0x20 || cp == 0x3000) {
+		*b0 = 0x81;
+		*b1 = 0x40;
+		return true;
+	}
+	if (cp >= 0x21 && cp <= 0x7E) {
+		cp = 0xFF00u + (cp - 0x20u);
+	}
+	unsigned code = unicode_to_sjis(cp);
+	if (code >= 0x8140u && code <= 0xFCFCu) {
+		*b0 = (uint8_t)(code >> 8);
+		*b1 = (uint8_t)(code & 0xFFu);
+		return true;
+	}
+	return false;
+}
+
+size_t ai5_text_from_utf8_zenkaku(const char *utf8, uint8_t *dst, size_t max_chars)
+{
+	if (!dst)
+		return 0;
+	if (!utf8 || max_chars == 0) {
+		dst[0] = 0;
+		dst[1] = 0;
+		return 0;
+	}
+
+	const uint8_t *p = (const uint8_t *)utf8;
+	size_t written = 0;
+	while (*p && written < max_chars) {
+		uint32_t cp = 0;
+		if (*p < 0x80) {
+			cp = *p++;
+		} else if ((*p & 0xE0) == 0xC0 && p[1]) {
+			cp = ((uint32_t)(p[0] & 0x1F) << 6) | (uint32_t)(p[1] & 0x3F);
+			p += 2;
+		} else if ((*p & 0xF0) == 0xE0 && p[1] && p[2]) {
+			cp = ((uint32_t)(p[0] & 0x0F) << 12) |
+			     ((uint32_t)(p[1] & 0x3F) << 6) |
+			     (uint32_t)(p[2] & 0x3F);
+			p += 3;
+		} else if ((*p & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+			cp = ((uint32_t)(p[0] & 0x07) << 18) |
+			     ((uint32_t)(p[1] & 0x3F) << 12) |
+			     ((uint32_t)(p[2] & 0x3F) << 6) |
+			     (uint32_t)(p[3] & 0x3F);
+			p += 4;
+		} else {
+			p++;
+			continue;
+		}
+
+		if (cp < 0x20)
+			continue;
+
+		uint8_t b0 = 0, b1 = 0;
+		bool ok = (active_encoding == AI5_ENC_GBK)
+			? unicode_to_gbk_zenkaku(cp, &b0, &b1)
+			: unicode_to_sjis_zenkaku(cp, &b0, &b1);
+		if (ok) {
+			dst[written * 2] = b0;
+			dst[written * 2 + 1] = b1;
+			written++;
+		}
+	}
+	dst[written * 2] = 0;
+	dst[written * 2 + 1] = 0;
+	return written;
+}
+
 bool ai5_text_is_opener(const char *s)
 {
 	const uint8_t *ch = (const uint8_t *)s;
