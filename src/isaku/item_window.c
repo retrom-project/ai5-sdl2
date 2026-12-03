@@ -26,7 +26,17 @@
 #define ITEM_WINDOW_W 320
 #define ITEM_WINDOW_H 32
 #define OVERLAY_X 160
+#ifdef __EMSCRIPTEN__
+#define OVERLAY_Y 348
+#else
 #define OVERLAY_Y 224
+#endif
+
+static bool item_overlay_contains(int x, int y)
+{
+	return x >= OVERLAY_X && x < OVERLAY_X + ITEM_WINDOW_W
+		&& y >= OVERLAY_Y && y < OVERLAY_Y + ITEM_WINDOW_H;
+}
 struct {
 	SDL_Window *window;
 	SDL_Renderer *renderer;
@@ -61,8 +71,18 @@ static void item_window_create(void)
 static void item_overlay_create(void)
 {
 	SDL_Surface *s = gfx_get_overlay(1);
+#ifdef __EMSCRIPTEN__
+	SDL_CALL(SDL_FillRect, s, NULL, SDL_MapRGBA(s->format, 0, 0, 0, 0));
+	SDL_Rect outer = { OVERLAY_X - 3, OVERLAY_Y - 3, ITEM_WINDOW_W + 6, ITEM_WINDOW_H + 6 };
+	SDL_Rect border = { OVERLAY_X - 2, OVERLAY_Y - 2, ITEM_WINDOW_W + 4, ITEM_WINDOW_H + 4 };
+	SDL_Rect inner = { OVERLAY_X - 1, OVERLAY_Y - 1, ITEM_WINDOW_W + 2, ITEM_WINDOW_H + 2 };
+	SDL_CALL(SDL_FillRect, s, &outer, SDL_MapRGBA(s->format, 18, 18, 24, 240));
+	SDL_CALL(SDL_FillRect, s, &border, SDL_MapRGBA(s->format, 216, 200, 160, 255));
+	SDL_CALL(SDL_FillRect, s, &inner, SDL_MapRGBA(s->format, 12, 12, 16, 255));
+#else
 	SDL_Rect r = { 0, 0, 640, 480 };
 	SDL_CALL(SDL_FillRect, s, &r, SDL_MapRGBA(s->format, 0, 0, 0, 200));
+#endif
 }
 
 void isaku_item_window_create(void)
@@ -219,9 +239,33 @@ static bool item_overlay_event(SDL_Event *e)
 	assert(item_window.opened);
 	switch (e->type) {
 	case SDL_MOUSEBUTTONDOWN:
+		if (e->button.windowID != gfx.window_id)
+			return false;
+#ifdef __EMSCRIPTEN__
+		{
+			unsigned cx = 0, cy = 0;
+			cursor_get_pos(&cx, &cy);
+			if (!item_overlay_contains((int)cx, (int)cy))
+				return false;
+		}
+#endif
+		handle_button_event(&e->button);
+		return true;
 	case SDL_MOUSEBUTTONUP:
 		if (e->button.windowID != gfx.window_id)
 			return false;
+#ifdef __EMSCRIPTEN__
+		{
+			bool was_down = (e->button.button == SDL_BUTTON_LEFT && item_window.lmb_down)
+				|| (e->button.button == SDL_BUTTON_RIGHT && item_window.rmb_down);
+			if (!was_down) {
+				unsigned cx = 0, cy = 0;
+				cursor_get_pos(&cx, &cy);
+				if (!item_overlay_contains((int)cx, (int)cy))
+					return false;
+			}
+		}
+#endif
 		handle_button_event(&e->button);
 		return true;
 	}
@@ -271,14 +315,13 @@ void isaku_item_window_get_cursor_pos(int *x, int *y)
 	} else if (item_window.use_overlay) {
 		unsigned cx = 0, cy = 0;
 		cursor_get_pos(&cx, &cy);
-		*x = (int)cx;
-		*y = (int)cy;
-		if (*x < OVERLAY_X)
+		if (item_overlay_contains((int)cx, (int)cy)) {
+			*x = (int)cx - OVERLAY_X;
+			*y = (int)cy - OVERLAY_Y;
+		} else {
 			*x = ITEM_WINDOW_W;
-		if (*y < OVERLAY_Y)
 			*y = ITEM_WINDOW_H;
-		*x -= OVERLAY_X;
-		*y -= OVERLAY_Y;
+		}
 	} else if (!item_window.window || SDL_GetMouseFocus() != item_window.window) {
 		*x = ITEM_WINDOW_W;
 		*y = ITEM_WINDOW_H;
@@ -301,6 +344,8 @@ void isaku_item_window_enable(void)
 void isaku_item_window_disable(void)
 {
 	item_window.enabled = false;
+	item_window.lmb_down = false;
+	item_window.rmb_down = false;
 	if (item_window.opened) {
 		if (item_window.use_overlay)
 			gfx_overlay_disable(1);
@@ -319,8 +364,10 @@ void isaku_item_window_get_mouse_state(bool *lmb_down, bool *rmb_down)
 	}
 	*lmb_down = item_window.lmb_down;
 	*rmb_down = item_window.rmb_down;
-	if (item_window.use_overlay) {
-		if (input_down(INPUT_ACTIVATE))
+	if (item_window.use_overlay && item_window.opened) {
+		unsigned cx = 0, cy = 0;
+		cursor_get_pos(&cx, &cy);
+		if (item_overlay_contains((int)cx, (int)cy) && input_down(INPUT_ACTIVATE))
 			*lmb_down = true;
 	}
 }
