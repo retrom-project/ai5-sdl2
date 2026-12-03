@@ -3,7 +3,6 @@ on:
   pull_request:
     branches: [retrom/gad7a703f1c9f]
   push:
-    branches: [retrom/gad7a703f1c9f]
     tags: [retrom-core-gad7a703f1c9f-r*]
 permissions:
   contents: read
