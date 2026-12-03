@@ -618,7 +618,7 @@ static void ai_shimai_get_time(struct param_list *params)
 	mem_set_var16(3, tm->tm_mday);
 	mem_set_var16(4, tm->tm_hour);
 	mem_set_var16(5, tm->tm_min);
-	mem_set_var16(6, max(tm->tm_sec, 59));
+	mem_set_var16(6, min(tm->tm_sec, 59));
 }
 
 static void ai_shimai_backlog(struct param_list *params)
