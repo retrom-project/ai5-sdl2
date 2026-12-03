@@ -56,6 +56,7 @@ sources = [
   'src/map.c',
   'src/menu.c',
   'src/popup_menu.c',
+  'src/retrom_encoding.c',
   'src/savedata.c',
   'src/shangrlia.c',
   'src/shuusaku/menu.c',
