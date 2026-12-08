@@ -88,8 +88,11 @@ static void channel_fade(struct channel *ch, int vol, int t, bool stop, bool syn
 	if (!ch->ch)
 		return;
 	unsigned end_vol = get_linear_volume(vol);
-	if (mixer_stream_get_volume(ch->ch) == end_vol)
+	if (mixer_stream_get_volume(ch->ch) == end_vol) {
+		if (stop)
+			channel_stop(ch);
 		return;
+	}
 
 	mixer_stream_fade(ch->ch, t, end_vol, stop);
 	if (sync) {
@@ -104,8 +107,11 @@ static void channel_mixer_fade(struct channel *ch, int vol, int t, bool stop, bo
 {
 	int cur_vol;
 	unsigned end_vol = get_linear_volume(vol);
-	if (mixer_get_volume(ch->id, &cur_vol) && cur_vol == end_vol)
+	if (mixer_get_volume(ch->id, &cur_vol) && cur_vol == end_vol) {
+		if (stop)
+			channel_stop(ch);
 		return;
+	}
 
 	mixer_fade(ch->id, t, end_vol, stop);
 	if (sync) {
@@ -123,7 +129,7 @@ static bool channel_is_playing(struct channel *ch)
 
 static bool channel_is_fading(struct channel *ch)
 {
-	return ch->ch && mixer_stream_is_fading(ch->ch);
+	return (ch->ch && mixer_stream_is_fading(ch->ch)) || mixer_is_fading(ch->id);
 }
 
 static struct channel channels[] = {

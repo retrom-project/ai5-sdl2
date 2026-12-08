@@ -166,14 +166,14 @@ static inline void mem_set_sysvar32(unsigned i, uint32_t v)
 
 static inline char *mem_get_cstring(uint32_t ptr)
 {
+	if (ptr >= (uint32_t)(memory_end - memory_raw))
+		return NULL;
 	uint8_t *p = memory_raw + ptr;
-	for (int i = 0; true; i++) {
-		if (p >= memory_end)
-			return NULL;
+	for (size_t i = 0; p + i < memory_end; i++) {
 		if (!p[i])
-			break;
+			return (char*)p;
 	}
-	return (char*)p;
+	return NULL;
 }
 
 #endif // AI5_MEMORY_H

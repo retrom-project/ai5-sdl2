@@ -24,6 +24,7 @@
 #include "ai5/arc.h"
 #include "ai5/cg.h"
 
+#include "a6_nav.h"
 #include "anim.h"
 #include "asset.h"
 #include "audio.h"
@@ -131,7 +132,7 @@ static unsigned vm_anim_param(struct param_list *params, unsigned i)
 	unsigned a = vm_expr_param(params, i);
 	unsigned b = vm_expr_param(params, i+1);
 	unsigned stream = a * 10 + b;
-	if (a >= ANIM_MAX_STREAMS)
+	if (stream >= ANIM_MAX_STREAMS)
 		VM_ERROR("Invalid animation stream index: %u:%u", a, b);
 	return stream;
 }
@@ -547,7 +548,26 @@ static void doukyuusei_sys_25(struct param_list *params)
 
 static void doukyuusei_sys_26(struct param_list *params)
 {
-	VM_ERROR("System.function[26] not implemented");
+	(void)vm_expr_param(params, 0);
+	unsigned dir = vm_expr_param(params, 1);
+	int cur_x = vm_expr_param(params, 2);
+	int cur_y = vm_expr_param(params, 3);
+
+	uint32_t off = mem_get_sysvar32(mes_sysvar32_a6_offset);
+	if (off >= MEMORY_FILE_DATA_SIZE) {
+		mem_set_var16(18, 0xffff);
+		return;
+	}
+
+	uint16_t target_id = 0xffff;
+	uint16_t target_x = 0;
+	uint16_t target_y = 0;
+	if (a6_nav_find_neighbor(memory.file_data + off, MEMORY_FILE_DATA_SIZE - off,
+				dir, cur_x, cur_y, &target_id, &target_x, &target_y)) {
+		mem_set_var16(23, target_x);
+		mem_set_var16(24, target_y);
+	}
+	mem_set_var16(18, target_id);
 }
 
 /*

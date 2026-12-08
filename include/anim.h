@@ -63,6 +63,7 @@ void anim_pause_all_sync(void);
 void anim_unpause_range(unsigned start, unsigned end);
 void anim_unpause_all(void);
 void anim_set_offset(unsigned slot, unsigned x, unsigned y);
+void anim_set_copy_compose_bg(bool enable, unsigned bg_surface, uint32_t mask_color);
 void anim_exec_copy_call(unsigned stream);
 void anim_decompose_draw_call(struct anim_draw_call *call, int *dst_x, int *dst_y, int *w,
 		int *h);

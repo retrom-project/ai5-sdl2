@@ -20,6 +20,7 @@
 
 #include "anim.h"
 #include "audio.h"
+#include "classics.h"
 #include "cursor.h"
 #include "gfx.h"
 #include "savedata.h"
@@ -51,8 +52,11 @@ static void classics_audio_fade(enum audio_channel ch, uint8_t vol, bool stop, b
 	// XXX: a bit strange, but this is how it works...
 	if (vol > audio_vol[ch])
 		stop = false;
-	else if (vol == audio_vol[ch])
+	else if (vol == audio_vol[ch]) {
+		if (stop)
+			audio_stop(ch);
 		return;
+	}
 
 	audio_mixer_fade(ch, get_volume_db(vol), fade_time(audio_vol[ch], vol), stop, sync);
 	audio_vol[ch] = vol;
@@ -97,7 +101,7 @@ void classics_audio(struct param_list *params)
 	case 5:  classics_audio_set_volume(AUDIO_CH_BGM, vm_expr_param(params, 1)); break;
 	case 7:  classics_audio_fade(AUDIO_CH_BGM, vm_expr_param(params, 2),
 				 vm_expr_param(params, 3), false); break;
-	case 9:  classics_audio_fade_out(AUDIO_CH_BGM, vm_expr_param(params, 1), true); break;
+	case 9:  classics_audio_fade_out(AUDIO_CH_BGM, vm_expr_param(params, 2), true); break;
 	case 10: classics_audio_fade_out(AUDIO_CH_BGM, vm_expr_param(params, 2), false); break;
 	case 12: audio_stop(AUDIO_CH_SE(0)); break;
 	case 18: classics_audio_restore_volume(AUDIO_CH_BGM); break;
@@ -126,11 +130,47 @@ void classics_anim(struct param_list *params)
 	case 1:  anim_start(vm_expr_param(params, 1)); break;
 	case 2:  anim_stop(vm_expr_param(params, 1)); break;
 	case 3:  anim_halt(vm_expr_param(params, 1)); break;
-	// TODO
-	case 4:  WARNING("System.Anim.function[4] not implemented"); break;
+	case 4:  anim_wait(vm_expr_param(params, 1)); break;
 	case 5:  anim_stop_all(); break;
 	case 6:  anim_halt_all(); break;
 	default: VM_ERROR("System.Anim.function[%u] not implemented", params->params[0].val);
+	}
+}
+
+static bool palette_monochrome = false;
+
+void classics_palette_set_monochrome(bool enabled)
+{
+	palette_monochrome = enabled;
+}
+
+bool classics_palette_is_monochrome(void)
+{
+	return palette_monochrome;
+}
+
+void classics_palette_to_monochrome(uint8_t *dst, const uint8_t *src, unsigned n)
+{
+	for (unsigned i = 0; i < n; i++) {
+		uint8_t g = src[i * 4 + 1];
+		dst[i * 4 + 0] = g;
+		dst[i * 4 + 1] = g;
+		dst[i * 4 + 2] = g;
+		dst[i * 4 + 3] = 0;
+	}
+}
+
+void classics_palette_fill_solid(uint8_t *pal, uint8_t r, uint8_t g, uint8_t b, bool monochrome)
+{
+	if (monochrome) {
+		r = g;
+		b = g;
+	}
+	for (unsigned i = 0; i < 256; i++) {
+		pal[i * 4 + 0] = b;
+		pal[i * 4 + 1] = g;
+		pal[i * 4 + 2] = r;
+		pal[i * 4 + 3] = 0;
 	}
 }
 
@@ -145,16 +185,14 @@ static void check_rgb_param(struct param_list *params, unsigned i, uint8_t *r, u
 
 static void palette_set(struct param_list *params)
 {
+	uint8_t pal[256 * 4];
 	if (params->nr_params > 1) {
 		uint8_t r, g, b;
-		uint8_t pal[256*4];
 		check_rgb_param(params, 1, &r, &g, &b);
-		for (int i = 0; i < 256; i += 4) {
-			pal[i+0] = b;
-			pal[i+1] = g;
-			pal[i+2] = r;
-			pal[i+3] = 0;
-		}
+		classics_palette_fill_solid(pal, r, g, b, palette_monochrome);
+		gfx_palette_set(pal, 0, 256);
+	} else if (palette_monochrome) {
+		classics_palette_to_monochrome(pal, memory.palette, 256);
 		gfx_palette_set(pal, 0, 256);
 	} else {
 		gfx_palette_set(memory.palette, 0, 256);
@@ -166,7 +204,15 @@ static void palette_crossfade1(struct param_list *params)
 	if (params->nr_params > 1) {
 		uint8_t r, g, b;
 		check_rgb_param(params, 1, &r, &g, &b);
+		if (palette_monochrome) {
+			r = g;
+			b = g;
+		}
 		gfx_palette_crossfade_to(r, g, b, 0, 256, 240);
+	} else if (palette_monochrome) {
+		uint8_t pal[256 * 4];
+		classics_palette_to_monochrome(pal, memory.palette, 256);
+		gfx_palette_crossfade(pal, 0, 256, 240);
 	} else {
 		gfx_palette_crossfade(memory.palette, 0, 256, 240);
 	}
@@ -180,7 +226,15 @@ static void palette_crossfade2(struct param_list *params)
 	if (params->nr_params > 2) {
 		uint8_t r, g, b;
 		check_rgb_param(params, 2, &r, &g, &b);
+		if (palette_monochrome) {
+			r = g;
+			b = g;
+		}
 		gfx_palette_crossfade_to(r, g, b, 0, 256, (t & 0xf) * 240);
+	} else if (palette_monochrome) {
+		uint8_t pal[256 * 4];
+		classics_palette_to_monochrome(pal, memory.palette, 256);
+		gfx_palette_crossfade(pal, 0, 256, (t & 0xf) * 240);
 	} else {
 		gfx_palette_crossfade(memory.palette, 0, 256, (t & 0xf) * 240);
 	}

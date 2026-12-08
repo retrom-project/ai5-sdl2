@@ -17,12 +17,19 @@
 #ifndef AI5_SDL2_CLASSICS_H
 #define AI5_SDL2_CLASSICS_H
 
+#include <stdbool.h>
+#include <stdint.h>
+
 struct param_list;
 
 void classics_audio(struct param_list *params);
 void classics_cursor(struct param_list *params);
 void classics_anim(struct param_list *params);
 void classics_palette(struct param_list *params);
+void classics_palette_set_monochrome(bool enabled);
+bool classics_palette_is_monochrome(void);
+void classics_palette_to_monochrome(uint8_t *dst, const uint8_t *src, unsigned n);
+void classics_palette_fill_solid(uint8_t *pal, uint8_t r, uint8_t g, uint8_t b, bool monochrome);
 void classics_graphics(struct param_list *params);
 void classics_get_cursor_segment(struct param_list *params);
 

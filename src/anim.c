@@ -64,7 +64,20 @@ struct anim_stream {
 
 static struct anim_stream streams[ANIM_MAX_STREAMS] = {0};
 
+static struct {
+	bool enabled;
+	unsigned bg_surface;
+	uint32_t mask_color;
+} anim_copy_compose_bg = {0};
+
 void(*anim_load_palette)(uint8_t*) = NULL;
+
+void anim_set_copy_compose_bg(bool enable, unsigned bg_surface, uint32_t mask_color)
+{
+	anim_copy_compose_bg.enabled = enable;
+	anim_copy_compose_bg.bg_surface = bg_surface;
+	anim_copy_compose_bg.mask_color = mask_color;
+}
 
 static void check_slot(unsigned i)
 {
@@ -148,7 +161,7 @@ void anim_pause_sync(unsigned slot)
 {
 	ANIM_LOG("anim_pause_sync(%u)", slot);
 	check_slot(slot);
-	if (streams[slot].initialized || streams[slot].state != ANIM_STATE_RUNNING)
+	if (!streams[slot].initialized || streams[slot].state != ANIM_STATE_RUNNING)
 		return;
 
 	streams[slot].state = ANIM_STATE_PAUSE_NEXT;
@@ -177,6 +190,10 @@ void anim_wait(unsigned slot)
 {
 	ANIM_LOG("anim_wait(%u)", slot);
 	check_slot(slot);
+	if (!streams[slot].initialized || !vm_flag_is_on(FLAG_ANIM_ENABLE)) {
+		streams[slot].state = ANIM_STATE_HALTED;
+		return;
+	}
 	streams[slot].state = ANIM_STATE_WAITING;
 	do {
 		vm_peek();
@@ -343,9 +360,19 @@ static bool anim_stream_draw(struct anim_stream *anim, uint8_t i)
 				call.copy.src.x, call.copy.src.y, call.copy.dst.i,
 				call.copy.dst.x, call.copy.dst.y, call.copy.dim.w,
 				call.copy.dim.h);
-		gfx_copy(call.copy.src.x, call.copy.src.y, call.copy.dim.w, call.copy.dim.h,
-				call.copy.src.i, call.copy.dst.x + anim->off.x,
-				call.copy.dst.y + anim->off.y, call.copy.dst.i);
+		if (anim_copy_compose_bg.enabled) {
+			unsigned dst_x = call.copy.dst.x + anim->off.x;
+			unsigned dst_y = call.copy.dst.y + anim->off.y;
+			gfx_compose(call.copy.src.x, call.copy.src.y, call.copy.dim.w,
+					call.copy.dim.h, call.copy.src.i, dst_x, dst_y,
+					anim_copy_compose_bg.bg_surface, dst_x, dst_y,
+					call.copy.dst.i, anim_copy_compose_bg.mask_color);
+		} else {
+			gfx_copy(call.copy.src.x, call.copy.src.y, call.copy.dim.w,
+					call.copy.dim.h, call.copy.src.i,
+					call.copy.dst.x + anim->off.x,
+					call.copy.dst.y + anim->off.y, call.copy.dst.i);
+		}
 		break;
 	case ANIM_DRAW_OP_COPY_MASKED:
 		STREAM_LOG("COPY_MASKED %u(%u,%u) -> %u(%u,%u) @ (%u,%u);", call.copy.src.i,
