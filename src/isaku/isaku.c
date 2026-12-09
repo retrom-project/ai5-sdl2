@@ -142,7 +142,7 @@ static unsigned vm_anim_param(struct param_list *params, unsigned i)
 	unsigned a = vm_expr_param(params, i);
 	unsigned b = vm_expr_param(params, i+1);
 	unsigned stream = a * 10 + b;
-	if (a >= ANIM_MAX_STREAMS)
+	if (stream >= ANIM_MAX_STREAMS)
 		VM_ERROR("Invalid animation stream index: %u:%u", a, b);
 	return stream;
 }
@@ -381,7 +381,11 @@ static void isaku_dungeon(struct param_list *params)
 	//case 5: unused
 	//case 6: unused
 	//case 7: unused
-	case 8: WARNING("System.Dungeon.function[8] not implemented"); break;
+	case 8:
+		// Binary-verified write-only dungeon mode word in native AI5WIN.EXE;
+		// var16[23,24,3] position refresh runs below.
+		(void)vm_expr_param(params, 1);
+		break;
 	case 9: cursor_load(vm_expr_param(params, 1) + 25, 1, NULL); break;
 	default:
 		VM_ERROR("System.Dungeon.function[%u] not implemented",
@@ -444,7 +448,14 @@ static void item_window_9(void)
 
 static void item_window_10(void)
 {
-	WARNING("ItemWindow.function[10] not implemented");
+	if (!isaku_item_window_is_open())
+		return;
+	int left, top, right, bottom;
+	isaku_item_window_get_pos(&left, &top, &right, &bottom);
+	if (right + 1 > 50 && left < 590 && top < 452 && bottom + 1 > 388) {
+		mem_set_var4(2008, 1);
+		isaku_item_window_toggle();
+	}
 }
 
 static void isaku_item_window(struct param_list *params)

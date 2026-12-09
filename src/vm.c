@@ -434,7 +434,7 @@ void vm_read_params_aiw(struct param_list *params)
 
 char *vm_string_param(struct param_list *params, int i)
 {
-	if (params->nr_params < i)
+	if (i < 0 || (unsigned)i >= params->nr_params)
 		VM_ERROR("Too few parameters");
 	if (params->params[i].type != MES_PARAM_STRING)
 		VM_ERROR("Expected string parameter");

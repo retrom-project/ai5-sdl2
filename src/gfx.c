@@ -689,7 +689,8 @@ static void read_palette(SDL_Color *dst, const uint8_t *src, unsigned n)
 
 void gfx_palette_copy(uint8_t *dst, unsigned start, unsigned n)
 {
-	for (int i = start; i < n; i++, dst += 4) {
+	assert(start + n <= 256);
+	for (unsigned i = start; i < start + n; i++, dst += 4) {
 		dst[0] = gfx.palette[i].b;
 		dst[1] = gfx.palette[i].g;
 		dst[2] = gfx.palette[i].r;

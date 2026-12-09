@@ -72,6 +72,8 @@ void menu_define(unsigned menu_no, bool empty)
 
 	// keep track of which menu_no corresponds to which address index
 	// (for menu_get_no)
+	if (menu_no >= MEMORY_MENU_ENTRY_MAX)
+		VM_ERROR("Invalid menu entry number: %u", menu_no);
 	menu_no_to_index_table[menu_no] = i;
 }
 

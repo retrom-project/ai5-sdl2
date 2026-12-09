@@ -103,8 +103,7 @@ static void yuno_anim(struct param_list *params)
 	case 1:  anim_start(vm_expr_param(params, 1)); break;
 	case 2:  anim_stop(vm_expr_param(params, 1)); break;
 	case 3:  anim_halt(vm_expr_param(params, 1)); break;
-	// TODO
-	case 4:  WARNING("System.Anim.function[4] not implemented"); break;
+	case 4:  anim_wait(vm_expr_param(params, 1)); break;
 	case 5:  anim_stop_all(); break;
 	case 6:  anim_halt_all(); break;
 	case 20: anim_set_offset(vm_expr_param(params, 1), vm_expr_param(params, 2) * 8,
@@ -179,6 +178,8 @@ static void yuno_load_image(struct param_list *params)
 {
 	// XXX: animations are not halted when loading an image in YUNO
 	_sys_load_image(vm_string_param(params, 0), mem_get_sysvar16(mes_sysvar16_dst_surface), 8);
+	if (classics_palette_is_monochrome() && vm_flag_is_on(FLAG_LOAD_PALETTE))
+		classics_palette_to_monochrome(memory.palette, memory.palette, 256);
 }
 
 static void yuno_graphics_copy(struct param_list *params)
@@ -305,9 +306,144 @@ static void yuno_graphics(struct param_list *params)
 	}
 }
 
+#define YUNO_DEMO_SLOTS 8
+
+static struct {
+	struct {
+		bool active;
+		bool visible;
+		unsigned sprite_id;
+	} slots[YUNO_DEMO_SLOTS];
+	int x;
+	int y;
+	unsigned type;
+} yuno_demo_cursor = {0};
+
+static uint16_t yuno_demo_cursor_segment(int x, int y)
+{
+	if (x < 0 || x >= 640 || y < 0 || y >= 400)
+		return 0xffff;
+	uint32_t off = mem_get_sysvar32(mes_sysvar32_a6_offset);
+	if (off >= MEMORY_FILE_DATA_SIZE)
+		return 0xffff;
+	uint8_t *p = memory.file_data + off;
+	size_t max_bytes = MEMORY_FILE_DATA_SIZE - off;
+	for (size_t pos = 0; pos + 10 <= max_bytes; pos += 10) {
+		uint16_t id = le_get16(p, pos);
+		if (id == 0xffff)
+			return 0xffff;
+		uint16_t x0 = le_get16(p, pos + 2);
+		uint16_t y0 = le_get16(p, pos + 4);
+		uint16_t x1 = le_get16(p, pos + 6);
+		uint16_t y1 = le_get16(p, pos + 8);
+		if (x >= x0 && x <= x1 && y >= y0 && y <= y1)
+			return id;
+	}
+	return 0xffff;
+}
+
+static void yuno_demo_cursor_render(void)
+{
+	if (!yuno_demo_cursor.slots[0].active || !yuno_demo_cursor.slots[0].visible) {
+		gfx_overlay_disable(0);
+		return;
+	}
+
+	SDL_Surface *overlay = gfx_get_overlay(0);
+	SDL_Surface *src = gfx_get_surface(4);
+	SDL_CALL(SDL_FillRect, overlay, NULL, SDL_MapRGBA(overlay->format, 0, 0, 0, 0));
+
+	uint16_t seg = yuno_demo_cursor_segment(yuno_demo_cursor.x, yuno_demo_cursor.y);
+	unsigned bx = ((seg & 0xff00) == 0xff00) ? 0 : ((seg >> 8) + 1);
+	unsigned by = yuno_demo_cursor.type;
+	if (by == 2) {
+		bx = 0;
+		by = 0;
+	}
+
+	int sx = (int)(bx * 32);
+	int sy = (int)(by * 32);
+	int dx = yuno_demo_cursor.x;
+	int dy = yuno_demo_cursor.y;
+	if (src && sx >= 0 && sy >= 0 && sx + 32 <= src->w && sy + 32 <= src->h) {
+		int w = min(32, overlay->w - dx);
+		int h = min(32, overlay->h - dy);
+		for (int row = 0; row < h; row++) {
+			if (dy + row < 0)
+				continue;
+			const uint8_t *sp = (const uint8_t*)src->pixels + (sy + row) * src->pitch + sx;
+			uint32_t *dp = (uint32_t*)((uint8_t*)overlay->pixels + (dy + row) * overlay->pitch);
+			for (int col = 0; col < w; col++) {
+				if (dx + col < 0)
+					continue;
+				uint8_t idx = sp[col];
+				if (idx == 8)
+					continue;
+				SDL_Color c = gfx.palette[idx];
+				dp[dx + col] = SDL_MapRGBA(overlay->format, c.r, c.g, c.b, 255);
+			}
+		}
+	}
+
+	gfx_overlay_enable(0);
+}
+
+static void yuno_demo_overlay_op(unsigned cmd, unsigned slot, unsigned arg2,
+		int x, int y, int w, int h)
+{
+	if (slot >= YUNO_DEMO_SLOTS)
+		return;
+	switch (cmd) {
+	case 0:
+		yuno_demo_cursor.slots[slot].sprite_id = arg2;
+		yuno_demo_cursor.slots[slot].visible = false;
+		yuno_demo_cursor.slots[slot].active = true;
+		break;
+	case 1:
+		if (!yuno_demo_cursor.slots[slot].active || yuno_demo_cursor.slots[slot].visible)
+			return;
+		yuno_demo_cursor.slots[slot].visible = true;
+		if (slot == 0)
+			yuno_demo_cursor_render();
+		else
+			gfx_dirty(gfx_current_surface(), x, y, w, h);
+		break;
+	case 2:
+		if (!yuno_demo_cursor.slots[slot].active || !yuno_demo_cursor.slots[slot].visible)
+			return;
+		yuno_demo_cursor.slots[slot].visible = false;
+		if (slot == 0)
+			yuno_demo_cursor_render();
+		else
+			gfx_dirty(gfx_current_surface(), x, y, w, h);
+		break;
+	case 3:
+		if (!yuno_demo_cursor.slots[slot].visible)
+			return;
+		if (slot == 0)
+			yuno_demo_cursor_render();
+		else
+			gfx_dirty(gfx_current_surface(), x, y, w, h);
+		break;
+	default:
+		WARNING("System.function[22].function[%u] not implemented", cmd);
+		break;
+	}
+}
+
 static void sys_22(struct param_list *params)
 {
-	WARNING("System.function[22] not implemented");
+	unsigned cmd = vm_expr_param(params, 0);
+	unsigned slot = vm_expr_param(params, 1);
+	if (cmd == 0) {
+		yuno_demo_overlay_op(0, slot, vm_expr_param(params, 2), 0, 0, 0, 0);
+		return;
+	}
+	int x = vm_expr_param(params, 2);
+	int y = vm_expr_param(params, 3);
+	int w = vm_expr_param(params, 4);
+	int h = vm_expr_param(params, 5);
+	yuno_demo_overlay_op(cmd, slot, 0, x, y, w, h);
 }
 
 static void yuno_set_screen_surface(struct param_list *params)
@@ -528,8 +664,12 @@ static uint32_t yume_text_loc_eng[] = {
 
 static int read_yume_text(char **dst)
 {
-	size_t size;
+	if (!config.exe_path)
+		return -1;
+	size_t size = 0;
 	uint8_t *exe = file_read(config.exe_path, &size);
+	if (!exe)
+		return -1;
 
 	uint32_t *addrs = yume_text_loc;
 	int nr_lines = ARRAY_SIZE(yume_text_loc);
@@ -561,6 +701,8 @@ static void util_yume(struct param_list *params)
 {
 	char *text[17];
 	int nr_lines = read_yume_text(text);
+	if (nr_lines <= 0)
+		return;
 
 	const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x);
 	const uint16_t start_y = mem_get_sysvar16(mes_sysvar16_text_start_y);
@@ -590,6 +732,56 @@ static void util_yume(struct param_list *params)
 
 	for (int i = 0; i < nr_lines; i++) {
 		free(text[i]);
+	}
+}
+
+static void util_logo_effect(struct param_list *params)
+{
+	// Special opening/ending logo effect: report normal completion (0) in var16[18].
+	mem_set_var16(18, 0);
+}
+
+static void util_anim_compose_wait(struct param_list *params)
+{
+	anim_set_copy_compose_bg(true, 2, 8);
+	anim_wait(0);
+}
+
+static void util_anim_compose_end(struct param_list *params)
+{
+	anim_set_copy_compose_bg(false, 0, 0);
+}
+
+static void util_set_monochrome(struct param_list *params)
+{
+	classics_palette_set_monochrome(vm_expr_param(params, 1) != 0);
+}
+
+static void util_demo_cursor_move(struct param_list *params)
+{
+	int x = vm_expr_param(params, 1);
+	int y = vm_expr_param(params, 2);
+	unsigned type = vm_expr_param(params, 3);
+	bool same_pos = (x == yuno_demo_cursor.x && y == yuno_demo_cursor.y);
+
+	int hide_x = max(0, yuno_demo_cursor.x - 32);
+	int hide_y = max(0, yuno_demo_cursor.y - 32);
+	yuno_demo_overlay_op(2, 0, 0, hide_x, hide_y, 64, 64);
+
+	yuno_demo_cursor.x = x;
+	yuno_demo_cursor.y = y;
+	yuno_demo_cursor.type = type;
+
+	yuno_demo_overlay_op(1, 0, 0, x, y, 32, 32);
+	yuno_demo_overlay_op(3, 0, 0, x, y, 32, 32);
+
+	if (same_pos) {
+		vm_timer_t timer = vm_timer_create();
+		vm_timer_t target_t = timer + 32;
+		while (timer < target_t) {
+			vm_peek();
+			vm_timer_tick(&timer, min(target_t - timer, 16));
+		}
 	}
 }
 
@@ -1028,6 +1220,7 @@ struct game game_yuno = {
 		[23] = yuno_set_screen_surface,
 	},
 	.util = {
+		[0] = util_noop,
 		[1] = classics_get_text_colors,
 		[3] = util_noop,
 		[5] = util_blink_fade,
@@ -1046,9 +1239,11 @@ struct game game_yuno = {
 		[21] = util_fade_progressive,
 		[22] = util_anim_running,
 		[26] = util_yume,
-		[27] = util_warn_unimplemented,
-		[100] = util_warn_unimplemented,
-		[101] = util_warn_unimplemented,
+		[27] = util_logo_effect,
+		[28] = util_anim_compose_wait,
+		[29] = util_anim_compose_end,
+		[100] = util_set_monochrome,
+		[101] = util_demo_cursor_move,
 		[200] = util_copy,
 		[201] = util_bgm_play,
 		[202] = util_bgm_is_playing,
@@ -1056,7 +1251,7 @@ struct game game_yuno = {
 		[210] = util_get_ticks,
 		[211] = util_wait_until,
 		[212] = util_wait_until2,
-		[213] = util_warn_unimplemented,
+		[213] = util_noop,
 		[214] = util_bgm_is_fading,
 	},
 	.flags = {
