@@ -1,0 +1,4 @@
+#ifndef AI5_TEST_STUB_VERSION_H
+#define AI5_TEST_STUB_VERSION_H
+#define AI5_SDL2_VERSION "test"
+#endif
