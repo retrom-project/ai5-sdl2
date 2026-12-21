@@ -3,6 +3,7 @@
 
 import {openAudio} from "./audio.mjs";
 import {createDialogController} from "./dialogs.mjs";
+import {prepareOverlayMount} from "./overlay.mjs";
 import {SaveStore} from "./save-store.mjs";
 
 export const abi = "ai5-host-v1";
@@ -68,6 +69,9 @@ export async function create(options) {
     identity,
     textEncoding = "auto",
     engineProfile = "auto",
+    overlayRoots = [],
+    overlayFontPath = null,
+    textCodepagePath = null,
     restore = null,
     wasmURL,
     emscriptenJsURL,
@@ -82,6 +86,13 @@ export async function create(options) {
   if (!wasmURL || !emscriptenJsURL || !fontURL) {
     throw new Error("AI5_CORE_ASSETS_MISSING");
   }
+
+  const {mountedFiles, extraCliArgs} = prepareOverlayMount({
+    files,
+    overlayRoots,
+    overlayFontPath,
+    textCodepagePath,
+  });
 
   const doc = canvas.ownerDocument || document;
   canvas.id = "canvas";
@@ -198,13 +209,13 @@ export async function create(options) {
     const offsetHi = mod.HEAP32[base + 3] >>> 0;
     const length = mod.HEAP32[base + 4] >>> 0;
     const offset = offsetHi * 4294967296 + offsetLo;
-    const entry = files[fileId];
+    const entry = mountedFiles[fileId];
     if (!entry || length === 0 || offset + length > entry.sizeBytes) {
       finishContentRead(-1, 0);
       return;
     }
     try {
-      const result = readFile(entry.path, offset, length);
+      const result = readFile(entry.sourcePath, offset, length);
       if (result instanceof Uint8Array) {
         mod.HEAPU8.set(result, dataPtr);
         finishContentRead(2, result.byteLength);
@@ -323,6 +334,7 @@ export async function create(options) {
   if (typeof engineProfile === "string" && engineProfile && engineProfile !== "auto") {
     cliArgs.push(`--game=${engineProfile}`);
   }
+  cliArgs.push(...extraCliArgs);
   cliArgs.push("/game");
 
   try {
@@ -356,8 +368,8 @@ export async function create(options) {
         ipcPtr = mod._retrom_content_init_shared();
         dataPtr = mod._retrom_content_data_ptr();
 
-        for (const file of files) {
-          const pathPtr = mod.stringToNewUTF8(file.path);
+        for (const file of mountedFiles) {
+          const pathPtr = mod.stringToNewUTF8(file.mountPath);
           const sizeLo = file.sizeBytes >>> 0;
           const sizeHi = Math.floor(file.sizeBytes / 4294967296) >>> 0;
           mod._retrom_content_add_file(pathPtr, sizeLo, sizeHi);
