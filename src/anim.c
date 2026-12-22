@@ -25,6 +25,19 @@
 #include "gfx.h"
 #include "memory.h"
 #include "vm.h"
+#ifdef __EMSCRIPTEN__
+#include "retrom_host.h"
+#endif
+
+static inline void anim_wait_yield(void)
+{
+#ifdef __EMSCRIPTEN__
+	retrom_sleep_ms(1);
+	if (retrom_is_shutting_down()) {
+		sys_exit(0);
+	}
+#endif
+}
 
 #if 0
 #define ANIM_LOG(...) NOTICE(__VA_ARGS__)
@@ -167,6 +180,8 @@ void anim_pause_sync(unsigned slot)
 	streams[slot].state = ANIM_STATE_PAUSE_NEXT;
 	do {
 		vm_peek();
+		if (streams[slot].state != ANIM_STATE_PAUSED)
+			anim_wait_yield();
 	} while (streams[slot].state != ANIM_STATE_PAUSED);
 }
 
@@ -197,6 +212,8 @@ void anim_wait(unsigned slot)
 	streams[slot].state = ANIM_STATE_WAITING;
 	do {
 		vm_peek();
+		if (streams[slot].state != ANIM_STATE_HALTED)
+			anim_wait_yield();
 	} while (streams[slot].state != ANIM_STATE_HALTED);
 }
 
@@ -251,6 +268,8 @@ void anim_wait_all(void)
 	ANIM_LOG("anim_wait_all()");
 	while (anim_running()) {
 		vm_peek();
+		if (anim_running())
+			anim_wait_yield();
 	}
 }
 
@@ -277,6 +296,8 @@ void anim_pause_range_sync(unsigned start, unsigned end)
 	// wait for all animations to enter halted or paused state
 	do {
 		vm_peek();
+		if (anim_range_running(start, end))
+			anim_wait_yield();
 	} while (anim_range_running(start, end));
 }
 

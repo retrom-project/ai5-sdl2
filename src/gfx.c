@@ -812,6 +812,8 @@ static void _gfx_palette_crossfade_colors(SDL_Color *new, SDL_Color *old, uint8_
 
 	// interpolate between new and old palette over given ms
 	unsigned start_t = vm_get_ticks();
+	vm_timer_t timer = vm_timer_create();
+	unsigned frame_ms = (unsigned)max(1, (int)FADE_FRAME_TIME);
 	unsigned t = 0;
 	while (t < ms) {
 		float rate = (float)t / (float)ms;
@@ -825,7 +827,7 @@ static void _gfx_palette_crossfade_colors(SDL_Color *new, SDL_Color *old, uint8_
 
 		// update
 		vm_peek();
-		vm_delay((int)FADE_FRAME_TIME);
+		vm_timer_tick(&timer, frame_ms);
 		t = vm_get_ticks() - start_t;
 
 		if (cb && !cb(rate, data))

@@ -100,7 +100,7 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 	// [CONFIG]
 	if (MATCH("CONFIG", "TITLE")) {
 		config->title = sjis_cstring_to_utf8(value, strlen(value));
-	} else if (MATCH("CONFIG", "STARTMES")) {
+	} else if (MATCH("CONFIG", "STARTMES") || MATCH("Common", "StartMes")) {
 		config->start_mes = string_new(value);
 	} else if (MATCH("CONFIG", "VOICE")) {
 		config->voice = atoi(value);
@@ -120,40 +120,42 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 		// ignore
 	} else if (MATCH("CONFIG", "FONT")) {
 		// ignore
-	// [FILE]
-	} else if (MATCH("FILE", "bCDROM")) {
+	// [FILE] / [ARC]
+	} else if (MATCH("FILE", "bCDROM") || MATCH("FILE", "StdCDDrive")) {
 		// ignore
 	} else if (MATCH("FILE", "ARCVOICENAME0")) {
 		// ignore
-	} else if (MATCH("FILE", "bARCBG")) {
+	} else if (MATCH("FILE", "bARCBG") || MATCH("ARC", "IsArcBg")) {
 		config->file.bg.arc = atoi(value);
-	} else if (MATCH("FILE", "bARCMES")) {
+	} else if (MATCH("FILE", "bARCMES") || MATCH("ARC", "IsArcMes")) {
 		config->file.mes.arc = atoi(value);
-	} else if (MATCH("FILE", "bARCBGM")) {
+	} else if (MATCH("FILE", "bARCBGM") || MATCH("ARC", "IsArcMusic")) {
 		config->file.bgm.arc = atoi(value);
-	} else if (MATCH("FILE", "bARCVOICE")) {
+	} else if (MATCH("FILE", "bARCVOICE") || MATCH("ARC", "IsArcVoice")) {
 		config->file.voice.arc = atoi(value);
 	} else if (MATCH("FILE", "bARCVOICESUB")) {
 		config->file.voicesub.arc = atoi(value);
-	} else if (MATCH("FILE", "bARCEFFECT")) {
+	} else if (MATCH("FILE", "bARCEFFECT") || MATCH("ARC", "IsArcEffect")) {
 		config->file.effect.arc = atoi(value);
-	} else if (MATCH("FILE", "bARCDATA")) {
+	} else if (MATCH("FILE", "bARCDATA") || MATCH("ARC", "IsArcData")) {
 		config->file.data.arc = atoi(value);
 	} else if (MATCH("FILE", "bARCPRIV")) {
 		config->file.priv.arc = atoi(value);
-	} else if (MATCH("FILE", "ARCBGNAME")) {
+	} else if (MATCH("ARC", "IsArcMam") || MATCH("ARC", "ArcMamName")) {
+		// ignore newer AI5WIN MAM sprite archive keys
+	} else if (MATCH("FILE", "ARCBGNAME") || MATCH("ARC", "ArcBgName")) {
 		config->file.bg.name = string_new(value);
-	} else if (MATCH("FILE", "ARCMESNAME")) {
+	} else if (MATCH("FILE", "ARCMESNAME") || MATCH("ARC", "ArcMesName")) {
 		config->file.mes.name = string_new(value);
-	} else if (MATCH("FILE", "ARCBGMNAME")) {
+	} else if (MATCH("FILE", "ARCBGMNAME") || MATCH("ARC", "ArcMusicName")) {
 		config->file.bgm.name = string_new(value);
-	} else if (MATCH("FILE", "ARCVOICENAME")) {
+	} else if (MATCH("FILE", "ARCVOICENAME") || MATCH("ARC", "ArcVoiceName")) {
 		config->file.voice.name = string_new(value);
 	} else if (MATCH("FILE", "ARCVOICESUBNAME")) {
 		config->file.voicesub.name = string_new(value);
-	} else if (MATCH("FILE", "ARCEFFECTNAME")) {
+	} else if (MATCH("FILE", "ARCEFFECTNAME") || MATCH("ARC", "ArcEffectName")) {
 		config->file.effect.name = string_new(value);
-	} else if (MATCH("FILE", "ARCDATANAME")) {
+	} else if (MATCH("FILE", "ARCDATANAME") || MATCH("ARC", "ArcDataName")) {
 		config->file.data.name = string_new(value);
 	} else if (MATCH("FILE", "ARCSPECIALNAME")) {
 		config->file.priv.name = string_new(value);
@@ -183,14 +185,14 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 	} else if (MATCH("FILE", "VOICE")) {
 		config->file.voice.arc = 1;
 		config->file.voice.name = string_new(value);
-	// [GRAPHICS]
-	} else if (MATCH("GRAPHICS", "bBGTYPE")) {
+	// [GRAPHICS] / [Common]
+	} else if (MATCH("GRAPHICS", "bBGTYPE") || MATCH("Common", "BgType")) {
 		config->graphics.bg_type = atoi(value);
-	// [MES]
-	} else if (MATCH("MES", "bMESTYPE")) {
+	// [MES] / [Common]
+	} else if (MATCH("MES", "bMESTYPE") || MATCH("Common", "MesType")) {
 		config->mes.mes_type = atoi(value);
-	// [DATA]
-	} else if (MATCH("DATA", "bDATATYPE")) {
+	// [DATA] / [Common]
+	} else if (MATCH("DATA", "bDATATYPE") || MATCH("Common", "DataType")) {
 		config->data.data_type = atoi(value);
 	// [MONITOR]
 	} else if (MATCH("MONITOR", "SCREEN")) {
@@ -237,6 +239,8 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 	// [AI5SDL2]
 	} else if (MATCH("AI5SDL2", "FONT")) {
 		config->font_path = strdup(value);
+	} else if (MATCH("AI5SDL2", "CODEPAGE")) {
+		config->codepage_path = strdup(value);
 	} else if (MATCH("AI5SDL2", "FONTFACE")) {
 		config->font_face = atoi(value);
 	} else if (MATCH("AI5SDL2", "TRANSITIONSPEED")) {
@@ -358,8 +362,10 @@ static void usage(void)
 	printf("    --controller-disable           Disable controller input\n");
 	printf("    --controller-ui                Use controller-friendly interface\n");
 	printf("    -d, --debug                    Start in the debugger REPL\n");
+	printf("    --codepage=<path>              Load a 131072-byte BMP text codepage table\n");
 	printf("    --font                         Specify the font\n");
 	printf("    --font-face=<n>                Specify the font face index\n");
+	printf("    --overlay-font=<path>          Specify an overlay font with built-in CJK fallback\n");
 	printf("    --game=<game>                  Specify the game to run\n");
 	printf("                                   (valid options are: yuno, yuno-eng)\n");
 	printf("    -h, --help                     Display this message and exit\n");
@@ -470,8 +476,17 @@ static bool set_game_from_config(void)
 	} else if (!strcmp(config.title, "臭作")) {
 		name = "shuusaku";
 	}
-	if (!name)
+	if (!name) {
+		if (config.title && config.title[0]) {
+			for (unsigned i = 0; i < ARRAY_SIZE(ai5_games); i++) {
+				if (!strcmp(config.title, ai5_games[i].description)) {
+					sys_error("Unsupported AI5WIN game \"%s\" (%s is not implemented in ai5-sdl2)",
+							config.title, ai5_games[i].name);
+				}
+			}
+		}
 		return false;
+	}
 	set_game(name);
 	return true;
 }
@@ -503,6 +518,30 @@ static bool archive_has_ext(const char *arc_name, const char *ext)
 	return found;
 }
 
+static bool archive_has_entry(const char *arc_name, const char *entry_name)
+{
+	if (!arc_name || !*arc_name || !entry_name || !*entry_name)
+		return false;
+	char *path = path_get_icase(arc_name);
+	if (!path)
+		return false;
+	struct archive *ar = archive_open(path, ARCHIVE_RAW);
+	free(path);
+	if (!ar)
+		return false;
+	bool found = false;
+	unsigned nr = vector_length(ar->files);
+	for (unsigned i = 0; i < nr; i++) {
+		const char *name = vector_A(ar->files, i).name;
+		if (name && !strcasecmp(name, entry_name)) {
+			found = true;
+			break;
+		}
+	}
+	archive_close(ar);
+	return found;
+}
+
 static bool detect_game_structurally(const char *ini_name)
 {
 	const char *detected = NULL;
@@ -523,6 +562,7 @@ static bool detect_game_structurally(const char *ini_name)
 
 	if (!detected) {
 		const char *bg_name = config.file.bg.name ? config.file.bg.name : "BG.ARC";
+		const char *mes_name = config.file.mes.name ? config.file.mes.name : "MES.ARC";
 		const char *data_name = config.file.data.name ? config.file.data.name : "DATA.ARC";
 		long long flag00_size = -1;
 		char *flag00 = path_get_icase("FLAG00");
@@ -548,7 +588,14 @@ static bool detect_game_structurally(const char *ini_name)
 			}
 		} else if (archive_has_ext(bg_name, ".gp4")) {
 			detected = "doukyuusei2";
+		} else if (archive_has_ext(bg_name, ".gcc") || archive_has_ext("GCC.ARC", ".gcc") ||
+			   archive_has_ext(mes_name, ".lib")) {
+			sys_error("Unsupported AI5WIN (.GCC/.LIB) engine variant");
 		} else if (archive_has_ext(bg_name, ".g24") || archive_has_ext(bg_name, ".g32")) {
+			if (archive_has_entry(data_name, "FONT01.TBL") ||
+			    (!archive_has_entry(data_name, "FONT.TBL") && flag00_size == 8192)) {
+				sys_error("Unsupported AI5WIN (.G24/.G32) game variant");
+			}
 			detected = "aishimai";
 		} else if (archive_has_ext(bg_name, ".mmo")) {
 			sys_error("Unsupported AI5WIN 2006 (.MMO) engine variant");
@@ -575,6 +622,9 @@ static int ini_probe_handler(void *user, const char *section, const char *name, 
 		p->has_ai5_key = true;
 		snprintf(p->mes_arc, sizeof(p->mes_arc), "%s", value);
 	} else if (!strcasecmp(section, "CONFIG") && (!strcasecmp(name, "STARTMES") || !strcasecmp(name, "TITLE"))) {
+		p->has_ai5_key = true;
+	} else if (!strcasecmp(section, "Common") && (!strcasecmp(name, "StartMes") || !strcasecmp(name, "MesType") ||
+			!strcasecmp(name, "DataType") || !strcasecmp(name, "BgType"))) {
 		p->has_ai5_key = true;
 	} else if (!strcasecmp(section, "ENV") && !strcasecmp(name, "KETTEI")) {
 		p->has_ai5_key = true;
@@ -735,6 +785,7 @@ enum {
 	LOPT_CONTROLLER_DISABLE,
 	LOPT_CONTROLLER_UI,
 	LOPT_DEBUG,
+	LOPT_CODEPAGE,
 	LOPT_ENCODING,
 	LOPT_FONT,
 	LOPT_FONT_FACE,
@@ -742,6 +793,7 @@ enum {
 	LOPT_MAP_NO_WALLSLIDE,
 	LOPT_NO_WARP_MOUSE,
 	LOPT_MSG_SKIP_DELAY,
+	LOPT_OVERLAY_FONT,
 	LOPT_SAVE_DIR,
 	LOPT_TEXTHOOK_CLIPBOARD,
 	LOPT_TEXTHOOK_STDOUT,
@@ -788,12 +840,14 @@ int main(int argc, char *argv[])
 			{ "controller-disable", no_argument, 0, LOPT_CONTROLLER_DISABLE },
 			{ "controller-ui", no_argument, 0, LOPT_CONTROLLER_UI },
 			{ "debug", no_argument, 0, LOPT_DEBUG },
+			{ "codepage", required_argument, 0, LOPT_CODEPAGE },
 			{ "encoding", required_argument, 0, LOPT_ENCODING },
 			{ "font", required_argument, 0, LOPT_FONT },
 			{ "font-face", required_argument, 0, LOPT_FONT_FACE },
 			{ "help", no_argument, 0, LOPT_HELP },
 			{ "msg-skip-delay", required_argument, 0, LOPT_MSG_SKIP_DELAY },
 			{ "no-warp-mouse", no_argument, 0, LOPT_NO_WARP_MOUSE },
+			{ "overlay-font", required_argument, 0, LOPT_OVERLAY_FONT },
 			{ "save-dir", required_argument, 0, LOPT_SAVE_DIR },
 			{ "texthook-clipboard", no_argument, 0, LOPT_TEXTHOOK_CLIPBOARD },
 			{ "texthook-stdout", no_argument, 0, LOPT_TEXTHOOK_STDOUT },
@@ -853,10 +907,16 @@ int main(int argc, char *argv[])
 			debug_on_error = true;
 			debug_on_F12 = true;
 			break;
+		case LOPT_CODEPAGE:
+			free(config.codepage_path);
+			config.codepage_path = strdup(optarg);
+			break;
 		case LOPT_ENCODING:
 			ai5_text_set_encoding(optarg);
 			break;
 		case LOPT_FONT:
+		case LOPT_OVERLAY_FONT:
+			free(config.font_path);
 			config.font_path = strdup(optarg);
 			break;
 		case LOPT_FONT_FACE:
@@ -979,6 +1039,14 @@ int main(int argc, char *argv[])
 
 	// intitialize subsystems
 	srand(time(NULL));
+	if (config.codepage_path) {
+		if (!ai5_text_load_codepage_file(config.codepage_path))
+			sys_error("Failed to load text codepage \"%s\"", config.codepage_path);
+		NOTICE("Loaded text codepage: %s", config.codepage_path);
+	}
+	if (config.font_path && !file_exists(config.font_path)) {
+		sys_error("Font file not found: \"%s\"", config.font_path);
+	}
 	asset_init();
 	ai5_text_detect_from_archive(asset_get_archive(ASSET_MES));
 	game->mem_init();

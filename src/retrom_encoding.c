@@ -12,6 +12,8 @@
 #include <strings.h>
 
 #include "nulib.h"
+#include "nulib/file.h"
+#include "nulib/little_endian.h"
 #include "nulib/string.h"
 #include "nulib/utfsjis.h"
 #include "nulib/vector.h"
@@ -22,6 +24,49 @@
 
 static enum ai5_text_encoding requested_encoding = AI5_ENC_AUTO;
 static enum ai5_text_encoding active_encoding = AI5_ENC_SJIS;
+static bool codepage_loaded = false;
+static uint16_t codepage_table[AI5_TEXT_CODEPAGE_ENTRIES];
+
+bool ai5_text_load_codepage_bytes(const uint8_t *data, size_t size)
+{
+	if (!data || size != AI5_TEXT_CODEPAGE_BYTES)
+		return false;
+	for (unsigned i = 0; i < AI5_TEXT_CODEPAGE_ENTRIES; i++) {
+		uint16_t cp = le_get16(data, i * 2);
+		if (i < 128u && cp != (uint16_t)i)
+			return false;
+		if (cp >= 0xD800u && cp <= 0xDFFFu)
+			return false;
+	}
+	for (unsigned i = 0; i < AI5_TEXT_CODEPAGE_ENTRIES; i++) {
+		codepage_table[i] = le_get16(data, i * 2);
+	}
+	codepage_loaded = true;
+	return true;
+}
+
+bool ai5_text_load_codepage_file(const char *path)
+{
+	if (!path || !*path)
+		return false;
+	size_t size = 0;
+	uint8_t *data = file_read(path, &size);
+	if (!data)
+		return false;
+	bool ok = ai5_text_load_codepage_bytes(data, size);
+	free(data);
+	return ok;
+}
+
+void ai5_text_clear_codepage(void)
+{
+	codepage_loaded = false;
+}
+
+bool ai5_text_has_codepage(void)
+{
+	return codepage_loaded;
+}
 
 void ai5_text_set_encoding(const char *name)
 {
@@ -69,6 +114,31 @@ const char *ai5_text_char2unicode(const char *str, int *ch)
 		*ch = 0;
 		return str;
 	}
+	if (codepage_loaded) {
+		uint8_t b0 = (uint8_t)str[0];
+		if (b0 < 0x80) {
+			*ch = (int)codepage_table[b0];
+			return str + 1;
+		}
+		if (ai5_text_is_zenkaku(b0)) {
+			uint8_t b1 = (uint8_t)str[1];
+			if (b1 == 0) {
+				*ch = 0xFFFD;
+				return str + 1;
+			}
+			uint16_t mapped = codepage_table[((uint32_t)b0 << 8) | b1];
+			if (mapped != 0) {
+				*ch = (int)mapped;
+				return str + 2;
+			}
+		} else {
+			uint16_t mapped = codepage_table[b0];
+			if (mapped != 0) {
+				*ch = (int)mapped;
+				return str + 1;
+			}
+		}
+	}
 	if (active_encoding != AI5_ENC_GBK) {
 		return sjis_char2unicode(str, ch);
 	}
@@ -108,7 +178,7 @@ static void append_utf8(char *dst, size_t *pos, size_t cap, int cp)
 
 string ai5_text_to_utf8(const char *str, size_t len)
 {
-	if (active_encoding != AI5_ENC_GBK) {
+	if (active_encoding != AI5_ENC_GBK && !codepage_loaded) {
 		return sjis_cstring_to_utf8(str, len);
 	}
 	size_t cap = len * 3 + 4;
@@ -176,6 +246,34 @@ static bool unicode_to_sjis_zenkaku(uint32_t cp, uint8_t *b0, uint8_t *b1)
 	return false;
 }
 
+static bool unicode_to_codepage_zenkaku(uint32_t cp, uint8_t *b0, uint8_t *b1)
+{
+	if (!codepage_loaded)
+		return false;
+	if (cp == 0x20)
+		cp = 0x3000;
+	else if (cp >= 0x21 && cp <= 0x7E)
+		cp = 0xFF00u + (cp - 0x20u);
+	if (cp == 0 || cp > 0xFFFFu)
+		return false;
+
+	unsigned max_trail = (active_encoding == AI5_ENC_GBK) ? 0xFEu : 0xFCu;
+	for (unsigned lead = 0x81u; lead <= 0xFEu; lead++) {
+		if (!ai5_text_is_zenkaku((uint8_t)lead))
+			continue;
+		for (unsigned trail = 0x40u; trail <= max_trail; trail++) {
+			if (trail == 0x7Fu)
+				continue;
+			if (codepage_table[(lead << 8) | trail] == (uint16_t)cp) {
+				*b0 = (uint8_t)lead;
+				*b1 = (uint8_t)trail;
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 size_t ai5_text_from_utf8_zenkaku(const char *utf8, uint8_t *dst, size_t max_chars)
 {
 	if (!dst)
@@ -215,9 +313,12 @@ size_t ai5_text_from_utf8_zenkaku(const char *utf8, uint8_t *dst, size_t max_cha
 			continue;
 
 		uint8_t b0 = 0, b1 = 0;
-		bool ok = (active_encoding == AI5_ENC_GBK)
-			? unicode_to_gbk_zenkaku(cp, &b0, &b1)
-			: unicode_to_sjis_zenkaku(cp, &b0, &b1);
+		bool ok = unicode_to_codepage_zenkaku(cp, &b0, &b1);
+		if (!ok) {
+			ok = (active_encoding == AI5_ENC_GBK)
+				? unicode_to_gbk_zenkaku(cp, &b0, &b1)
+				: unicode_to_sjis_zenkaku(cp, &b0, &b1);
+		}
 		if (ok) {
 			dst[written * 2] = b0;
 			dst[written * 2 + 1] = b1;
@@ -231,6 +332,26 @@ size_t ai5_text_from_utf8_zenkaku(const char *utf8, uint8_t *dst, size_t max_cha
 
 bool ai5_text_is_opener(const char *s)
 {
+	if (codepage_loaded) {
+		int cp = 0;
+		ai5_text_char2unicode(s, &cp);
+		switch (cp) {
+		case 0x2018: /* ‘ */
+		case 0x201C: /* “ */
+		case 0x3008: /* 〈 */
+		case 0x300A: /* 《 */
+		case 0x300C: /* 「 */
+		case 0x300E: /* 『 */
+		case 0x3010: /* 【 */
+		case 0x3014: /* 〔 */
+		case 0xFF08: /* （ */
+		case 0xFF3B: /* ［ */
+		case 0xFF5B: /* ｛ */
+			return true;
+		default:
+			return false;
+		}
+	}
 	const uint8_t *ch = (const uint8_t *)s;
 	if (active_encoding == AI5_ENC_GBK) {
 		/* GBK: （ 【 《 〈 「 『 “ ‘ */
@@ -254,6 +375,34 @@ bool ai5_text_is_opener(const char *s)
 
 bool ai5_text_is_closer(const char *s)
 {
+	if (codepage_loaded) {
+		int cp = 0;
+		ai5_text_char2unicode(s, &cp);
+		switch (cp) {
+		case 0x2019: /* ’ */
+		case 0x201D: /* ” */
+		case 0x3001: /* 、 */
+		case 0x3002: /* 。 */
+		case 0x3009: /* 〉 */
+		case 0x300B: /* 》 */
+		case 0x300D: /* 」 */
+		case 0x300F: /* 』 */
+		case 0x3011: /* 】 */
+		case 0x3015: /* 〕 */
+		case 0x30FB: /* ・ */
+		case 0xFF01: /* ！ */
+		case 0xFF09: /* ） */
+		case 0xFF0C: /* ， */
+		case 0xFF1A: /* ： */
+		case 0xFF1B: /* ； */
+		case 0xFF1F: /* ？ */
+		case 0xFF3D: /* ］ */
+		case 0xFF5D: /* ｝ */
+			return true;
+		default:
+			return false;
+		}
+	}
 	const uint8_t *ch = (const uint8_t *)s;
 	if (active_encoding == AI5_ENC_GBK) {
 		/* GBK: 、 。 ” ’ ） 】 》 〉 」 』 ， ！ ？ ： ； */
@@ -353,7 +502,7 @@ static void score_mes_buffer(const uint8_t *data, size_t size, struct encoding_s
 
 void ai5_text_detect_from_bytes(const uint8_t *data, size_t size)
 {
-	if (requested_encoding != AI5_ENC_AUTO || !data || size == 0)
+	if (requested_encoding != AI5_ENC_AUTO || codepage_loaded || !data || size == 0)
 		return;
 	struct encoding_score sc = {0, 0};
 	score_mes_buffer(data, size, &sc);
@@ -366,7 +515,7 @@ void ai5_text_detect_from_bytes(const uint8_t *data, size_t size)
 
 void ai5_text_detect_from_archive(struct archive *arc)
 {
-	if (requested_encoding != AI5_ENC_AUTO || !arc)
+	if (requested_encoding != AI5_ENC_AUTO || codepage_loaded || !arc)
 		return;
 
 	struct encoding_score sc = {0, 0};

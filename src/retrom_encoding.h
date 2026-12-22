@@ -25,9 +25,18 @@ enum ai5_text_encoding {
 	AI5_ENC_GBK = 2,
 };
 
+#define AI5_TEXT_CODEPAGE_ENTRIES 65536u
+#define AI5_TEXT_CODEPAGE_BYTES (AI5_TEXT_CODEPAGE_ENTRIES * 2u)
+
 void ai5_text_set_encoding(const char *name);
 enum ai5_text_encoding ai5_text_get_encoding(void);
 bool ai5_text_is_gbk(void);
+
+/* Optional 65536 x LE uint16 BMP codepage substitution table (131072 bytes). */
+bool ai5_text_load_codepage_bytes(const uint8_t *data, size_t size);
+bool ai5_text_load_codepage_file(const char *path);
+void ai5_text_clear_codepage(void);
+bool ai5_text_has_codepage(void);
 
 bool ai5_text_is_zenkaku(uint8_t b);
 bool ai5_text_is_hankaku(uint8_t b);

@@ -85,6 +85,7 @@ struct font_spec {
 
 bool text_antialias = false;
 enum text_shadow_type text_shadow = false;
+static bool custom_primary_font = false;
 
 static struct font *font_lookup(int size)
 {
@@ -162,7 +163,8 @@ void gfx_text_init(const char *font_path, int face)
 		ERROR("TTF_Init: %s", TTF_GetError());
 
 	init_ui_font();
-	if (font_path) {
+	custom_primary_font = (font_path != NULL && font_path[0] != '\0');
+	if (custom_primary_font) {
 		// XXX: we override the default face for msgothic on yuno-eng
 		int face_eng = face;
 		if (!strcasecmp(path_basename(font_path), "msgothic.ttc")) {
@@ -172,10 +174,13 @@ void gfx_text_init(const char *font_path, int face)
 		if (face < 0) face = 0;
 		if (face_eng < 0) face_eng = 0;
 
+		font_spec[FONT_SMALL].embedded = false;
 		font_spec[FONT_SMALL].path = xstrdup(font_path);
 		font_spec[FONT_SMALL].face = face;
+		font_spec[FONT_LARGE].embedded = false;
 		font_spec[FONT_LARGE].path = xstrdup(font_path);
 		font_spec[FONT_LARGE].face = face;
+		font_spec[FONT_ENG].embedded = false;
 		font_spec[FONT_ENG].path = xstrdup(font_path);
 		font_spec[FONT_ENG].face = face_eng;
 	} else {
@@ -312,10 +317,19 @@ static void ensure_fallback_font(struct font *font)
 static TTF_Font *select_glyph_font(struct font *font, uint32_t ch, bool outline)
 {
 	bool use_fallback = false;
-	if (ai5_text_is_gbk() && ch >= 0x80) {
-		use_fallback = true;
-	} else if (ch >= 0x80 && !TTF_GlyphIsProvided32(font->id, ch)) {
-		use_fallback = true;
+	if (custom_primary_font) {
+		/* Custom / overlay font is primary; fall back per-glyph to built-in CJK font only when missing. */
+		if (!TTF_GlyphIsProvided32(font->id, ch)) {
+			use_fallback = true;
+		}
+	} else {
+		/* Embedded JP fonts: prefer built-in CJK fallback for GBK or custom codepage non-ASCII glyphs,
+		 * or whenever the embedded font does not provide the glyph. */
+		if ((ai5_text_is_gbk() || ai5_text_has_codepage()) && ch >= 0x80) {
+			use_fallback = true;
+		} else if (!TTF_GlyphIsProvided32(font->id, ch)) {
+			use_fallback = true;
+		}
 	}
 	if (use_fallback) {
 		ensure_fallback_font(font);
