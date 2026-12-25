@@ -32,6 +32,7 @@
 #include "memory.h"
 #include "popup_menu.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "texthook.h"
 #include "sys.h"
@@ -108,6 +109,55 @@ void shuusaku_draw_text(const char *_text)
 	const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
 	uint16_t x = mem_get_sysvar16(mes_sysvar16_text_cursor_x);
 	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+
+	char *translated = retrom_text_hook_is_active()
+		? retrom_text_hook_translate_encoded(_text)
+		: NULL;
+	string fallback_utf8 = NULL;
+	const char *utf8_text = translated;
+	if (!utf8_text && retrom_text_hook_font_priority() && _text && *_text) {
+		fallback_utf8 = ai5_text_to_utf8(_text, strlen(_text));
+		utf8_text = fallback_utf8;
+	}
+	if (utf8_text) {
+		const unsigned start_px = (unsigned)start_x * 8u;
+		const unsigned end_px = (unsigned)end_x * 8u;
+		unsigned px = (unsigned)x * 8u;
+		const char *p = utf8_text;
+		while (*p) {
+			uint32_t cp = 0;
+			const char *next = ai5_utf8_next_cp(p, &cp);
+			if (next <= p) break;
+			p = next;
+			if (cp == '\r') continue;
+			// '％' (U+FF05) or '\n' = newline
+			if (cp == 0xFF05u || cp == '\n') {
+				px = start_px;
+				y += line_space;
+				continue;
+			}
+			bool zenkaku = ai5_unicode_is_zenkaku(cp);
+			unsigned step_px = zenkaku ? 16u : gfx_text_size_char(cp);
+			if (step_px == 0) step_px = 8u;
+			if (px + step_px > end_px) {
+				px = start_px;
+				y += line_space;
+			}
+			unsigned drawn_w = gfx_text_draw_glyph((int)px, y, surface, cp);
+			if (zenkaku) {
+				if (drawn_w > step_px && ai5_utf8_next_is_halfwidth(p))
+					step_px = drawn_w;
+			} else if (drawn_w > step_px) {
+				step_px = drawn_w;
+			}
+			px += step_px;
+		}
+		if (fallback_utf8) string_free(fallback_utf8);
+		free(translated);
+		mem_set_sysvar16(mes_sysvar16_text_cursor_x, (uint16_t)((px + 7u) / 8u));
+		mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+		return;
+	}
 
 	while (*text) {
 		// '％' = newline

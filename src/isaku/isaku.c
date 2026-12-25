@@ -32,6 +32,7 @@
 #include "gfx_private.h"
 #include "input.h"
 #include "popup_menu.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -955,10 +956,19 @@ static bool isaku_handle_event(SDL_Event *e)
 
 static void isaku_draw_text(const char *text)
 {
-	if (vm_flag_is_on(FLAG_STRLEN))
-		mem_set_var32(18, mem_get_var32(18) + strlen(text));
-	else
+	if (vm_flag_is_on(FLAG_STRLEN)) {
+		size_t len = strlen(text);
+		if (retrom_text_hook_is_active()) {
+			char *translated = retrom_text_hook_translate_encoded(text);
+			if (translated) {
+				len = retrom_text_hook_utf8_display_cells(translated);
+				free(translated);
+			}
+		}
+		mem_set_var32(18, mem_get_var32(18) + (uint32_t)len);
+	} else {
 		vm_draw_text(text, 1);
+	}
 }
 
 static void isaku_init(void)

@@ -41,6 +41,7 @@
 #include "memory.h"
 #include "menu.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "texthook.h"
 #include "vm_private.h"
 #ifdef __EMSCRIPTEN__
@@ -497,8 +498,109 @@ bool char_is_closer(const char *_ch)
 
 bool han_line_breaks = false;
 
+static unsigned utf8_glyph_step_px(uint32_t cp, unsigned zen_px, unsigned han_px)
+{
+	if (ai5_unicode_is_zenkaku(cp))
+		return zen_px;
+	unsigned measured = gfx_text_size_char(cp);
+	return measured > 0 ? measured : han_px;
+}
+
+void vm_draw_text_utf8(const char *utf8, unsigned mult)
+{
+	if (!utf8 || !*utf8)
+		return;
+	if (mult == 0)
+		mult = 1;
+	const uint16_t surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	const unsigned start_px = (unsigned)mem_get_sysvar16(mes_sysvar16_text_start_x) * mult;
+	const unsigned end_px = (unsigned)mem_get_sysvar16(mes_sysvar16_text_end_x) * mult;
+	const uint16_t char_space = mem_get_sysvar16(mes_sysvar16_char_space);
+	const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
+	unsigned px = (unsigned)mem_get_sysvar16(mes_sysvar16_text_cursor_x) * mult;
+	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+	unsigned zen_px = char_space ? (unsigned)char_space : mult;
+	unsigned han_px = zen_px / 2u;
+	if (han_px == 0) han_px = 1u;
+	bool last_char_is_close = false;
+
+	const char *p = utf8;
+	while (*p) {
+		uint32_t cp = 0;
+		const char *next = ai5_utf8_next_cp(p, &cp);
+		if (next <= p)
+			break;
+		p = next;
+		if (cp == '\r')
+			continue;
+		if (cp == '\n') {
+			px = start_px;
+			y += line_space;
+			last_char_is_close = false;
+			continue;
+		}
+
+		bool zenkaku = ai5_unicode_is_zenkaku(cp);
+		unsigned step_px = utf8_glyph_step_px(cp, zen_px, han_px);
+		unsigned prev_px = px;
+		bool did_wrap = false;
+		unsigned wrap_need = han_line_breaks ? step_px : max(step_px, zen_px);
+		if (px + wrap_need > end_px) {
+			px = start_px;
+			y += line_space;
+			did_wrap = true;
+		}
+
+		// opener at end of line: drop to next line
+		if (px + step_px + zen_px > end_px && ai5_unicode_is_opener(cp)) {
+			px = start_px;
+			y += line_space;
+			did_wrap = true;
+		}
+
+		// closer at start of line after wrap: pull back to last column of previous line
+		if (did_wrap && px == start_px && !last_char_is_close && ai5_unicode_is_closer(cp) &&
+		    y >= line_space) {
+			px = prev_px;
+			y -= line_space;
+			last_char_is_close = true;
+		} else {
+			last_char_is_close = false;
+		}
+
+		unsigned drawn_w = gfx_text_draw_glyph((int)px, y, surface, cp);
+		if (zenkaku) {
+			unsigned adv = zen_px;
+			if (drawn_w > adv && ai5_utf8_next_is_halfwidth(p))
+				adv = drawn_w;
+			px += adv;
+		} else {
+			px += drawn_w > step_px ? drawn_w : step_px;
+		}
+	}
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, (uint16_t)((px + mult - 1u) / mult));
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+}
+
 void vm_draw_text(const char *text, unsigned mult)
 {
+	if (retrom_text_hook_is_active()) {
+		char *translated = retrom_text_hook_translate_encoded(text);
+		if (translated) {
+			vm_draw_text_utf8(translated, mult);
+			free(translated);
+			return;
+		}
+		if (retrom_text_hook_font_priority() && text && *text) {
+			string utf8 = ai5_text_to_utf8(text, strlen(text));
+			if (utf8) {
+				vm_draw_text_utf8(utf8, mult);
+				string_free(utf8);
+				return;
+			}
+		}
+	}
+
 	const uint16_t surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
 	const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x);
 	const uint16_t end_x = mem_get_sysvar16(mes_sysvar16_text_end_x);

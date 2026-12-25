@@ -16,6 +16,7 @@ endif
 libm = meson.get_compiler('c').find_library('m', required: false)
 sdl2 = dependency('sdl2', static : static_libs)
 sdl2_ttf = dependency('SDL2_ttf', static : static_libs)
+freetype = dependency('freetype2', static : static_libs)
 
 avcodec = dependency('libavcodec', required: false, static : static_libs)
 avformat = dependency('libavformat', required: false, static : static_libs)
@@ -57,6 +58,8 @@ sources = [
   'src/menu.c',
   'src/popup_menu.c',
   'src/retrom_encoding.c',
+  'src/retrom_font.c',
+  'src/retrom_text_hook.c',
   'src/savedata.c',
   'src/shangrlia.c',
   'src/shuusaku/menu.c',
@@ -95,7 +98,7 @@ if embed_fonts
   endif
 endif
 
-deps = [libai5_dep, libm, sdl2, sdl2_ttf]
+deps = [libai5_dep, libm, sdl2, sdl2_ttf, freetype]
 if avcodec.found() and avformat.found() and avutil.found() and swscale.found()
   add_project_arguments('-DHAVE_FFMPEG', language : 'c')
   sources += 'src/movie.c'

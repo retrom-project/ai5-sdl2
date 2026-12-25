@@ -34,6 +34,7 @@
 #include "gfx_private.h"
 #include "input.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -1132,11 +1133,38 @@ static void yuno_eng_draw_text(const char *text)
 		x *= 8;
 
 	const unsigned surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
-	while (*text) {
-		int ch;
-		text = ai5_text_char2unicode(text, &ch);
-		gfx_text_draw_glyph(x, y, surface, ch);
-		x += en_char_size(ch);
+	char *translated = retrom_text_hook_is_active()
+		? retrom_text_hook_translate_encoded(text)
+		: NULL;
+	if (translated) {
+		const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x) * 8;
+		const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
+		const char *p = translated;
+		while (*p) {
+			uint32_t cp = 0;
+			const char *next = ai5_utf8_next_cp(p, &cp);
+			if (next <= p) break;
+			p = next;
+			if (cp == '\r') continue;
+			if (cp == '\n') {
+				x = start_x;
+				y += line_space;
+				continue;
+			}
+			unsigned drawn_w = gfx_text_draw_glyph(x, y, surface, cp);
+			unsigned adv = gfx_text_size_char(cp);
+			if (adv == 0) adv = en_char_size(cp);
+			if (drawn_w > adv) adv = drawn_w;
+			x += adv;
+		}
+		free(translated);
+	} else {
+		while (*text) {
+			int ch;
+			text = ai5_text_char2unicode(text, &ch);
+			gfx_text_draw_glyph(x, y, surface, ch);
+			x += en_char_size(ch);
+		}
 	}
 
 	x_last = x;

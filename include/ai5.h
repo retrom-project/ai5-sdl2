@@ -108,7 +108,9 @@ struct config {
 
 	char *exe_path;
 	char *font_path;
+	char *cjk_font_path;
 	char *codepage_path;
+	char *text_hook_path;
 	int font_face;
 	double transition_speed;
 	unsigned msg_skip_delay;

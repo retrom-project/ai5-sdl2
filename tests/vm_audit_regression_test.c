@@ -420,6 +420,15 @@ bool ai5_text_is_zenkaku(uint8_t b) { (void)b; return false; }
 bool ai5_text_is_hankaku(uint8_t b) { (void)b; return true; }
 bool ai5_text_is_opener(const char *c) { (void)c; return false; }
 bool ai5_text_is_closer(const char *c) { (void)c; return false; }
+const char *ai5_utf8_next_cp(const char *s, uint32_t *cp) { *cp = (unsigned char)*s; return *s ? s + 1 : s; }
+bool ai5_unicode_is_zenkaku(uint32_t cp) { return cp >= 0x80u; }
+bool ai5_unicode_is_opener(uint32_t cp) { (void)cp; return false; }
+bool ai5_unicode_is_closer(uint32_t cp) { (void)cp; return false; }
+bool retrom_text_hook_is_active(void) { return false; }
+bool retrom_text_hook_font_priority(void) { return false; }
+char *retrom_text_hook_translate_encoded(const char *s) { (void)s; return NULL; }
+size_t retrom_text_hook_utf8_display_cells(const char *s) { return s ? strlen(s) : 0; }
+string ai5_text_to_utf8(const char *s, size_t n) { (void)n; return string_new(s ? s : ""); }
 struct movie_context *movie_load(const char *p, const char *a, int w, int h) { (void)p;(void)a;(void)w;(void)h; return NULL; }
 void movie_free(struct movie_context *m) { (void)m; }
 bool movie_play(struct movie_context *m) { (void)m; return false; }

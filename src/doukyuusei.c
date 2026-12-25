@@ -36,6 +36,7 @@
 #include "map.h"
 #include "movie.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #ifdef __EMSCRIPTEN__
 #include "retrom_host.h"
 #endif
@@ -1497,7 +1498,15 @@ static void doukyuusei_init(void)
 static void doukyuusei_draw_text(const char *text)
 {
 	if (vm_flag_is_on(FLAG_STRLEN)) {
-		mem_set_var32(11, mem_get_var32(11) + strlen(text));
+		size_t len = strlen(text);
+		if (retrom_text_hook_is_active()) {
+			char *translated = retrom_text_hook_translate_encoded(text);
+			if (translated) {
+				len = retrom_text_hook_utf8_display_cells(translated);
+				free(translated);
+			}
+		}
+		mem_set_var32(11, mem_get_var32(11) + (uint32_t)len);
 	} else {
 		vm_draw_text(text, 1);
 	}

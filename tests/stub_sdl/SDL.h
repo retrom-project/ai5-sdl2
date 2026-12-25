@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <string.h>
+#include <math.h>
 
 typedef uint8_t Uint8;
 typedef uint32_t Uint32;
@@ -23,6 +24,7 @@ typedef struct SDL_Palette {
 typedef struct SDL_PixelFormat {
 	uint32_t format;
 	SDL_Palette *palette;
+	uint8_t BytesPerPixel;
 } SDL_PixelFormat;
 
 typedef struct SDL_Rect {
@@ -56,18 +58,50 @@ typedef struct SDL_MouseButtonEvent {
 	uint8_t state;
 } SDL_MouseButtonEvent;
 
+typedef struct SDL_TextInputEvent {
+	uint32_t type;
+	char text[32];
+} SDL_TextInputEvent;
+
+typedef struct SDL_TextEditingEvent {
+	uint32_t type;
+	char text[32];
+	int32_t start;
+	int32_t length;
+} SDL_TextEditingEvent;
+
+typedef struct SDL_Keysym {
+	int32_t sym;
+} SDL_Keysym;
+
+typedef struct SDL_KeyboardEvent {
+	uint32_t type;
+	SDL_Keysym keysym;
+} SDL_KeyboardEvent;
+
 typedef union SDL_Event {
 	uint32_t type;
 	SDL_MouseButtonEvent button;
+	SDL_TextInputEvent text;
+	SDL_TextEditingEvent edit;
+	SDL_KeyboardEvent key;
 } SDL_Event;
 
 #define SDL_FALSE 0
 #define SDL_TRUE 1
 #define SDL_PIXELFORMAT_RGBA32 0x16462004u
+#define SDL_PIXELFORMAT_RGB24 0x17101803u
 #define SDL_TEXTUREACCESS_STATIC 0
 #define SDL_BLENDMODE_BLEND 1
+#define SDL_ALPHA_OPAQUE 255
+#define SDL_PRESSED 1
+#define SDL_KEYDOWN 0x300u
+#define SDL_TEXTEDITING 0x302u
+#define SDL_TEXTINPUT 0x303u
 #define SDL_MOUSEBUTTONDOWN 0x401u
 #define SDL_MOUSEBUTTONUP 0x402u
+#define SDLK_SPACE ' '
+#define SDLK_F1 0x4000003au
 #define SDL_BUTTON_LEFT 1
 #define SDL_BUTTON_RIGHT 3
 #define SDL_CONTROLLER_BUTTON_BACK 4
@@ -80,6 +114,31 @@ static inline void SDL_UnlockSurface(SDL_Surface *s) { (void)s; }
 static inline int SDL_SetColorKey(SDL_Surface *s, int flag, uint32_t key) { (void)s;(void)flag;(void)key; return 0; }
 static inline void SDL_GetWindowPosition(SDL_Window *w, int *x, int *y) { (void)w; if (x) *x = 0; if (y) *y = 0; }
 static inline uint32_t SDL_GetMouseState(int *x, int *y) { if (x) *x = 0; if (y) *y = 0; return 0; }
+static inline void SDL_StartTextInput(void) {}
+static inline void SDL_StopTextInput(void) {}
+static inline SDL_Surface *SDL_CreateRGBSurfaceWithFormat(uint32_t flags, int w, int h, int depth, uint32_t format)
+{
+	(void)flags; (void)w; (void)h; (void)depth; (void)format;
+	return NULL;
+}
+static inline void SDL_FreeSurface(SDL_Surface *s) { (void)s; }
+static inline int SDL_SetPaletteColors(SDL_Palette *p, const SDL_Color *c, int first, int n)
+{
+	(void)p; (void)c; (void)first; (void)n;
+	return 0;
+}
+static inline int SDL_BlitScaled(SDL_Surface *src, const SDL_Rect *sr, SDL_Surface *dst, SDL_Rect *dr)
+{
+	(void)src; (void)sr; (void)dst; (void)dr;
+	return 0;
+}
+static inline int SDL_RenderClear(SDL_Renderer *r) { (void)r; return 0; }
+static inline int SDL_SetRenderDrawColor(SDL_Renderer *r, uint8_t red, uint8_t g, uint8_t b, uint8_t a)
+{
+	(void)r; (void)red; (void)g; (void)b; (void)a;
+	return 0;
+}
+static inline int SDL_RenderDrawRect(SDL_Renderer *r, const SDL_Rect *rect) { (void)r; (void)rect; return 0; }
 
 static inline uint32_t SDL_MapRGB(const SDL_PixelFormat *fmt, uint8_t r, uint8_t g, uint8_t b)
 {
