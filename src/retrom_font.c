@@ -324,7 +324,12 @@ int retrom_var_font_advance(struct retrom_var_font *vf, uint32_t cp)
 		return 0;
 	if (FT_Load_Glyph(vf->face, g, FT_LOAD_DEFAULT) != 0)
 		return 0;
-	return (int)((vf->face->glyph->advance.x + 32) >> 6);
+	const FT_Glyph_Metrics *m = &vf->face->glyph->metrics;
+	int adv = (int)((vf->face->glyph->advance.x + 63) >> 6);
+	int minx = (int)(m->horiBearingX >> 6);
+	int w = (int)((m->width + 63) >> 6);
+	int bbox = (minx < 0 ? 0 : minx) + w;
+	return bbox > adv ? bbox : adv;
 }
 
 bool retrom_var_font_render(struct retrom_var_font *vf, uint32_t cp, bool bold,

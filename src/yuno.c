@@ -1151,8 +1151,11 @@ static void yuno_eng_draw_text(const char *text)
 				y += line_space;
 				continue;
 			}
-			gfx_text_draw_glyph(x, y, surface, cp);
-			x += en_char_size(cp);
+			unsigned drawn_w = gfx_text_draw_glyph(x, y, surface, cp);
+			unsigned adv = gfx_text_size_char(cp);
+			if (adv == 0) adv = en_char_size(cp);
+			if (drawn_w > adv) adv = drawn_w;
+			x += adv;
 		}
 		free(translated);
 	} else {

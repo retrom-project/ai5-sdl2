@@ -423,9 +423,9 @@ static SDL_Surface *render_var_glyph_surface(struct retrom_var_font *vf, uint32_
 		return NULL;
 
 	int pad = outline ? 1 : 0;
-	int w = max(g.advance_x, g.bitmap_left + g.width) + pad * 2;
-	int ascent = retrom_var_font_ascent(vf);
 	int dst_x = max(0, g.bitmap_left) + pad;
+	int w = max(g.advance_x, max(0, g.bitmap_left) + g.width) + pad * 2;
+	int ascent = retrom_var_font_ascent(vf);
 	int dst_y = max(0, ascent - g.bitmap_top) + pad;
 	int h = max(ascent + (ascent / 3) + 2, dst_y + g.rows + pad);
 	if (w <= 0) w = 1;
@@ -688,13 +688,18 @@ unsigned gfx_text_size_char(uint32_t ch)
 {
 	if (!cur_font)
 		return 0;
-	int minx, maxx, miny, maxy, advance = 0;
+	int minx = 0, maxx = 0, miny = 0, maxy = 0, advance = 0;
 	struct retrom_var_font *vf = NULL;
 	TTF_Font *f = select_glyph_font(cur_font, ch, false, &vf);
 	if (vf) {
 		int adv = retrom_var_font_advance(vf, ch);
-		if (adv > 0) return (unsigned)adv;
+		if (adv > 0) return (unsigned)(adv + (cur_font->bold ? 1 : 0));
 	}
-	TTF_GlyphMetrics32(f, ch, &minx, &maxx, &miny, &maxy, &advance);
-	return advance;
+	if (TTF_GlyphMetrics32(f, ch, &minx, &maxx, &miny, &maxy, &advance) != 0)
+		return 0;
+	int span = advance;
+	int bbox = maxx - (minx < 0 ? minx : 0);
+	if (bbox > span)
+		span = bbox;
+	return span > 0 ? (unsigned)span : 0;
 }

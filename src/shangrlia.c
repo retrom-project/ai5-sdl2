@@ -430,8 +430,16 @@ static void shangrlia_draw_text(const char *text)
 	char *translated = retrom_text_hook_is_active()
 		? retrom_text_hook_translate_encoded(text)
 		: NULL;
-	if (translated) {
-		const char *p = translated;
+	string fallback_utf8 = NULL;
+	const char *utf8_text = translated;
+	if (!utf8_text && retrom_text_hook_font_priority() && text && *text) {
+		fallback_utf8 = ai5_text_to_utf8(text, strlen(text));
+		utf8_text = fallback_utf8;
+	}
+	if (utf8_text) {
+		unsigned zen_px = char_space ? (unsigned)char_space : 16u;
+		unsigned han_px = max(1u, zen_px / 2u);
+		const char *p = utf8_text;
 		while (*p) {
 			uint32_t cp = 0;
 			const char *next = ai5_utf8_next_cp(p, &cp);
@@ -443,14 +451,23 @@ static void shangrlia_draw_text(const char *text)
 				y += line_space;
 				continue;
 			}
-			uint16_t this_char_space = ai5_unicode_is_zenkaku(cp) ? char_space : max(1, char_space / 2);
-			if (x + this_char_space > end_x + 1) {
+			bool zenkaku = ai5_unicode_is_zenkaku(cp);
+			unsigned step_px = zenkaku ? zen_px : gfx_text_size_char(cp);
+			if (step_px == 0) step_px = han_px;
+			if (x + step_px > (unsigned)end_x + 1u) {
 				x = start_x;
 				y += line_space;
 			}
-			gfx_text_draw_glyph(x, y, surface, cp);
-			x += this_char_space;
+			unsigned drawn_w = gfx_text_draw_glyph(x, y, surface, cp);
+			if (zenkaku) {
+				if (drawn_w > step_px && ai5_utf8_next_is_halfwidth(p))
+					step_px = drawn_w;
+			} else if (drawn_w > step_px) {
+				step_px = drawn_w;
+			}
+			x += (uint16_t)step_px;
 		}
+		if (fallback_utf8) string_free(fallback_utf8);
 		free(translated);
 		mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
 		mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);

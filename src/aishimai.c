@@ -386,14 +386,17 @@ static void render_text_ttf_bypass(const char *utf8, int char_h, unsigned surfac
 			continue;
 		}
 
-		uint16_t step = ai5_unicode_is_zenkaku(cp) ? zen_space : han_space;
+		bool zenkaku = ai5_unicode_is_zenkaku(cp);
+		unsigned step = zenkaku ? (unsigned)zen_space : gfx_text_size_char(cp);
+		if (step == 0) step = han_space;
+		uint16_t prev_x = x;
 		bool did_wrap = false;
-		if (x + step > end_x) {
+		if ((unsigned)x + step > end_x) {
 			y += line_space;
 			x = start_x;
 			did_wrap = true;
 		}
-		if (x + step * 2 > end_x && ai5_unicode_is_opener(cp)) {
+		if ((unsigned)x + step + zen_space > end_x && ai5_unicode_is_opener(cp)) {
 			y += line_space;
 			x = start_x;
 			did_wrap = true;
@@ -401,20 +404,26 @@ static void render_text_ttf_bypass(const char *utf8, int char_h, unsigned surfac
 		if (did_wrap && x == start_x && !last_char_is_close &&
 		    ai5_unicode_is_closer(cp) && y >= line_space) {
 			y -= line_space;
-			x = end_x;
+			x = prev_x;
 			last_char_is_close = true;
 		} else {
 			last_char_is_close = false;
 		}
 
 		gfx_text_set_colors(bg, fg);
-		gfx_text_draw_glyph(x, y, surface, cp);
+		unsigned drawn_w = gfx_text_draw_glyph(x, y, surface, cp);
 		if (separate_mask) {
 			/* Surface 7 mask band at y + 256 uses blue channel (>15 => opaque). */
 			gfx_text_set_colors(0xffffffu, 0xffffffu);
 			gfx_text_draw_glyph(x, y + 256, surface, cp);
 		}
-		x += step;
+		if (zenkaku) {
+			if (drawn_w > step && ai5_utf8_next_is_halfwidth(p))
+				step = drawn_w;
+		} else if (drawn_w > step) {
+			step = drawn_w;
+		}
+		x += (uint16_t)step;
 	}
 
 	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);

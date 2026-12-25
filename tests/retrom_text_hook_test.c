@@ -123,6 +123,9 @@ struct drawn_glyph {
 	uint32_t ch;
 	uint32_t bg;
 	uint32_t fg;
+	int ink_left;
+	int ink_right;
+	unsigned surf_w;
 };
 
 #define MAX_DRAWN 512
@@ -130,6 +133,71 @@ static struct drawn_glyph g_drawn[MAX_DRAWN];
 static unsigned g_drawn_count = 0;
 static uint32_t g_cur_bg = 0;
 static uint32_t g_cur_fg = 7;
+
+/* Optional live FreeType face (or synthetic proportional metrics) for glyph sizing/overlap tests */
+static FT_Face g_metric_face = NULL;
+static int g_metric_bold_overhang = 0;
+static bool g_use_synth_prop_metrics = false;
+
+static unsigned synth_prop_width(uint32_t ch, int *ink_l_off, int *ink_w_out)
+{
+	int l = 0, w = 8, adv = 8;
+	if (ch >= 0x80u) {
+		l = (ch == 0xFF08u || ch == 0x3010u) ? 10 : 1;
+		w = (ch == 0xFF08u || ch == 0xFF09u) ? 6 : (ch == 0x3010u || ch == 0x3011u) ? 6 : 14;
+		if (ch == 0x3000u) { l = 0; w = 0; }
+		adv = 16;
+	} else {
+		switch (ch) {
+		case ' ': l = 0; w = 0; adv = 5; break;
+		case 'R': l = 1; w = 9; adv = 10; break;
+		case 'e': l = 0; w = 9; adv = 9; break;
+		case 't': l = 0; w = 6; adv = 6; break;
+		case 'r': l = 1; w = 6; adv = 6; break; /* right=7 > adv=6 */
+		case 'o': l = 0; w = 9; adv = 10; break;
+		case 'm': l = 1; w = 13; adv = 15; break; /* wide ASCII 'm' */
+		case 'W': l = 0; w = 14; adv = 14; break;
+		case 'M': l = 1; w = 11; adv = 13; break;
+		case 'w': l = 0; w = 13; adv = 13; break;
+		case 'Y': l = -1; w = 10; adv = 9; break; /* negative left bearing */
+		default:  l = 0; w = 8; adv = 8; break;
+		}
+	}
+	if (w > 0) w += g_metric_bold_overhang;
+	adv += g_metric_bold_overhang;
+	int x_shift = l < 0 ? -l : 0;
+	int span = adv;
+	if (l + x_shift + w > span) span = l + x_shift + w;
+	if (ink_l_off) *ink_l_off = l + x_shift;
+	if (ink_w_out) *ink_w_out = w;
+	return (unsigned)span;
+}
+
+static unsigned measure_active_glyph(uint32_t ch, int *ink_l_off, int *ink_w_out)
+{
+	if (g_metric_face) {
+		FT_UInt g = FT_Get_Char_Index(g_metric_face, (FT_ULong)ch);
+		if (g != 0 && FT_Load_Glyph(g_metric_face, g, FT_LOAD_RENDER) == 0) {
+			int minx = g_metric_face->glyph->bitmap_left;
+			int bw = (int)g_metric_face->glyph->bitmap.width;
+			int w = bw > 0 ? (bw + g_metric_bold_overhang) : 0;
+			int adv = (int)((g_metric_face->glyph->advance.x + 63) >> 6) + g_metric_bold_overhang;
+			int x_shift = minx < 0 ? -minx : 0;
+			int span = adv;
+			if (minx + x_shift + w > span) span = minx + x_shift + w;
+			if (ink_l_off) *ink_l_off = minx + x_shift;
+			if (ink_w_out) *ink_w_out = w;
+			return span > 0 ? (unsigned)span : 0u;
+		}
+	}
+	if (g_use_synth_prop_metrics) {
+		return synth_prop_width(ch, ink_l_off, ink_w_out);
+	}
+	unsigned w = ch < 0x80u ? 8u : 16u;
+	if (ink_l_off) *ink_l_off = 0;
+	if (ink_w_out) *ink_w_out = (ch == ' ' || ch == 0x3000u) ? 0 : (int)w;
+	return w;
+}
 
 static void reset_drawn(void)
 {
@@ -234,14 +302,22 @@ void gfx_text_get_colors(uint32_t *bg, uint32_t *fg) { *bg = g_cur_bg; *fg = g_c
 void gfx_text_set_colors(uint32_t bg, uint32_t fg) { g_cur_bg = bg; g_cur_fg = fg; }
 void gfx_text_set_size(int size, int weight) { (void)weight; gfx.text.size = (unsigned)size; }
 void gfx_text_set_weight(int weight) { (void)weight; }
-unsigned gfx_text_size_char(uint32_t ch) { return ch < 0x80 ? 8 : 16; }
+unsigned gfx_text_size_char(uint32_t ch)
+{
+	return measure_active_glyph(ch, NULL, NULL);
+}
 unsigned gfx_text_draw_glyph(int x, int y, unsigned i, uint32_t ch)
 {
 	assert(g_drawn_count < MAX_DRAWN);
+	int ink_l_off = 0, ink_w = 0;
+	unsigned surf_w = measure_active_glyph(ch, &ink_l_off, &ink_w);
 	g_drawn[g_drawn_count++] = (struct drawn_glyph){
-		.x = x, .y = y, .surface = i, .ch = ch, .bg = g_cur_bg, .fg = g_cur_fg
+		.x = x, .y = y, .surface = i, .ch = ch, .bg = g_cur_bg, .fg = g_cur_fg,
+		.ink_left = ink_w > 0 ? (x + ink_l_off) : x,
+		.ink_right = ink_w > 0 ? (x + ink_l_off + ink_w) : x,
+		.surf_w = surf_w,
 	};
-	return ch < 0x80 ? 8 : 16;
+	return surf_w;
 }
 void gfx_pixel_crossfade(int sx, int sy, int w, int h, unsigned si, int dx, int dy, unsigned di,
 		unsigned ft, bool(*u)(float, void*), void *d)
@@ -1027,6 +1103,167 @@ static void test_sc_coverage_probe_and_var_font(const char *repo_root, const cha
 	printf("[PASS] test_sc_coverage_probe_and_var_font\n");
 }
 
+static void assert_no_horizontal_overlap(const char *label, unsigned start_idx, unsigned count,
+                                         bool check_cjk_pairs)
+{
+	int prev_y = -1;
+	int prev_right = -10000;
+	uint32_t prev_cp = 0;
+	for (unsigned i = start_idx; i < start_idx + count; i++) {
+		const struct drawn_glyph *g = &g_drawn[i];
+		if (g->ink_right <= g->ink_left)
+			continue; /* whitespace */
+		if (g->y != prev_y) {
+			prev_y = g->y;
+			prev_right = g->ink_right;
+			prev_cp = g->ch;
+			continue;
+		}
+		/* Always assert zero overlap whenever either glyph is ASCII/halfwidth;
+		 * in normal weight also assert zero overlap across all CJK pairs. */
+		bool involves_ascii = !ai5_unicode_is_zenkaku(prev_cp) || !ai5_unicode_is_zenkaku(g->ch);
+		if (involves_ascii || check_cjk_pairs) {
+			if (prev_right > g->ink_left) {
+				fprintf(stderr, "OVERLAP in %s: U+%04X [%d) > U+%04X [%d) at y=%d\n",
+				        label, prev_cp, prev_right, g->ch, g->ink_left, g->y);
+				assert(prev_right <= g->ink_left);
+			}
+		}
+		prev_right = g->ink_right;
+		prev_cp = g->ch;
+	}
+}
+
+static void verify_mixed_strings_under_active_metrics(const char *mode_label, bool check_cjk_pairs)
+{
+	const char *menu_str = "\xE3\x80\x80\xE5\xBD\xA9\xE8\x89\xB2\xE6\x98\xBE\xE7\xA4\xBA\xE5\x99\xA8"
+	                       "\xEF\xBC\x88Retrom\xEF\xBC\x89\xE3\x80\x80"; /* 　彩色显示器（Retrom）　 */
+	const char *anomaly = "\xE3\x80\x90Retrom\xE5\xAE\x9E\xE6\xB5\x8B\xE3\x80\x91"
+	                      "\xE9\xB2\xB7\xE9\xB1\xBC\xE7\x83\xA7\xC2\xB7"
+	                      "\xE9\x82\x8B\xE9\x81\xA2\xC2\xB7\xE9\xAA\xA4"; /* 【Retrom实测】鲷鱼烧·邋遢·骤 */
+	const char *wide_ascii = "\xEF\xBC\x88WMwmKVYfjrvy/\\\xEF\xBC\x89";
+
+	/* 1. YU-NO START.MES display menu (mult=8, 256px bar = cols 24..56) */
+	game = &game_yuno;
+	ai5_target_game = GAME_YUNO;
+	mes_set_game(GAME_YUNO);
+	game->mem_init();
+	han_line_breaks = true;
+	mem_set_sysvar16(mes_sysvar16_dst_surface, 0);
+	mem_set_sysvar16(mes_sysvar16_text_start_x, 24);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, 56); /* 32*8 = 256px menu bar */
+	mem_set_sysvar16(mes_sysvar16_char_space, 16);
+	mem_set_sysvar16(mes_sysvar16_line_space, 20);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, 24);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, 200);
+
+	reset_drawn();
+	vm_draw_text_utf8(menu_str, 8);
+	assert(g_drawn_count == 15);
+	for (unsigned i = 0; i < g_drawn_count; i++) {
+		assert(g_drawn[i].y == 200); /* fits cleanly on one line inside 256px bar */
+		assert(g_drawn[i].ink_right <= 56 * 8);
+	}
+	assert_no_horizontal_overlap(mode_label, 0, g_drawn_count, check_cjk_pairs);
+	/* Specifically verify 'm' (idx 12) does not collide with '）' (idx 13) */
+	assert(g_drawn[12].ch == 'm' && g_drawn[13].ch == 0xFF09u);
+	assert(g_drawn[12].ink_right <= g_drawn[13].ink_left);
+
+	/* 2. YU-NO OPEN.MES anomaly string '【Retrom实测】鲷鱼烧·邋遢·骤' */
+	mem_set_sysvar16(mes_sysvar16_text_start_x, 4);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, 76);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, 4);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, 300);
+	reset_drawn();
+	vm_draw_text_utf8(anomaly, 8);
+	assert(g_drawn_count == 18);
+	assert_no_horizontal_overlap(mode_label, 0, g_drawn_count, check_cjk_pairs);
+	assert(g_drawn[6].ch == 'm' && g_drawn[7].ch == 0x5B9Eu);
+	assert(g_drawn[6].ink_right <= g_drawn[7].ink_left);
+
+	/* 3. Worst-case wide & overhanging ASCII glyphs */
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, 4);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, 320);
+	reset_drawn();
+	vm_draw_text_utf8(wide_ascii, 8);
+	assert_no_horizontal_overlap(mode_label, 0, g_drawn_count, check_cjk_pairs);
+
+	/* 4. Tight wrap boundary: wide 'm' near end_px wraps cleanly instead of overflowing */
+	mem_set_sysvar16(mes_sysvar16_text_start_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, 7); /* 56px wide -> "Retro" fits, 'm' (15px) must wrap */
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, 100);
+	reset_drawn();
+	vm_draw_text_utf8("Retrom", 8);
+	assert(g_drawn_count == 6);
+	assert(g_drawn[5].ch == 'm');
+	assert(g_drawn[5].y == 120 && g_drawn[5].x == 0);
+	assert_no_horizontal_overlap(mode_label, 0, g_drawn_count, check_cjk_pairs);
+
+	/* 5. Consecutive draw calls across ASCII->CJK boundary never collide due to ceiling column writeback */
+	mem_set_sysvar16(mes_sysvar16_text_start_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, 40);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, 100);
+	reset_drawn();
+	vm_draw_text_utf8("Retrom", 8);
+	unsigned split_idx = g_drawn_count;
+	vm_draw_text_utf8("\xE5\xAE\x9E\xE6\xB5\x8B", 8); /* 实测 */
+	assert(g_drawn[split_idx - 1].ch == 'm');
+	assert(g_drawn[split_idx].ch == 0x5B9Eu);
+	assert(g_drawn[split_idx - 1].ink_right <= g_drawn[split_idx].ink_left);
+
+	/* 6. Untranslated halfwidth ASCII under font_priority=true also avoids overlap via vm_draw_text */
+	mem_set_sysvar16(mes_sysvar16_text_start_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, 40);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, 140);
+	reset_drawn();
+	vm_draw_text("Windows/Retrom", 8);
+	assert(g_drawn_count == 14);
+	assert_no_horizontal_overlap(mode_label, 0, g_drawn_count, check_cjk_pairs);
+}
+
+static void test_mixed_cjk_ascii_zero_overlap(const char *real_noto_path)
+{
+	/* Always test synthetic proportional ASCII+CJK metrics (Normal & Bold, CI-independent) */
+	g_metric_face = NULL;
+	g_metric_bold_overhang = 0;
+	g_use_synth_prop_metrics = true;
+	verify_mixed_strings_under_active_metrics("synthetic-proportional-normal", true);
+	g_metric_bold_overhang = 1;
+	verify_mixed_strings_under_active_metrics("synthetic-proportional-bold", false);
+	g_metric_bold_overhang = 0;
+	g_use_synth_prop_metrics = false;
+
+	/* Also verify with real FreeType + real NotoSansSC[wght].ttf (wght=400.0, Normal & Bold) */
+	if (real_noto_path && real_noto_path[0] && file_exists(real_noto_path)) {
+		struct retrom_font_probe pr = {0};
+		assert(retrom_font_probe_file(real_noto_path, 0, &pr));
+		assert(pr.has_named_wght400);
+
+		FT_Library lib = NULL;
+		assert(FT_Init_FreeType(&lib) == 0);
+		FT_Face face = NULL;
+		assert(FT_New_Face(lib, real_noto_path, pr.pinned_face_index, &face) == 0);
+		assert(FT_Set_Char_Size(face, 0, 16 * 64, 0, 0) == 0);
+
+		g_metric_face = face;
+		g_metric_bold_overhang = 0;
+		verify_mixed_strings_under_active_metrics("NotoSansSC-wght400-normal", true);
+
+		g_metric_bold_overhang = 1;
+		verify_mixed_strings_under_active_metrics("NotoSansSC-wght400-bold", false);
+
+		g_metric_face = NULL;
+		g_metric_bold_overhang = 0;
+		FT_Done_Face(face);
+		FT_Done_FreeType(lib);
+	}
+
+	printf("[PASS] test_mixed_cjk_ascii_zero_overlap\n");
+}
+
 int main(int argc, char **argv)
 {
 	assert(argc >= 3);
@@ -1035,6 +1272,7 @@ int main(int argc, char **argv)
 	const char *real_noto = argc >= 4 ? argv[3] : "";
 	test_rtxtthk1_parser_and_lookup(fixture_dir);
 	test_vm_utf8_interception_and_rendering();
+	test_mixed_cjk_ascii_zero_overlap(real_noto);
 	test_sc_coverage_probe_and_var_font(repo_root, fixture_dir, real_noto);
 	puts("ALL AI5WIN RETROM TEXT HOOK & FONT COVERAGE TESTS PASSED");
 	return 0;

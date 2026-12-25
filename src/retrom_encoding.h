@@ -52,6 +52,17 @@ bool ai5_unicode_is_zenkaku(uint32_t cp);
 bool ai5_unicode_is_opener(uint32_t cp);
 bool ai5_unicode_is_closer(uint32_t cp);
 
+static inline bool ai5_utf8_next_is_halfwidth(const char *p)
+{
+	if (!p || !*p)
+		return false;
+	uint32_t next_cp = 0;
+	const char *next = ai5_utf8_next_cp(p, &next_cp);
+	if (next <= p || next_cp == 0 || next_cp == '\n' || next_cp == '\r')
+		return false;
+	return !ai5_unicode_is_zenkaku(next_cp);
+}
+
 /* Auto-detect SJIS vs GBK from MES archive samples when mode == AI5_ENC_AUTO. */
 void ai5_text_detect_from_archive(struct archive *arc);
 void ai5_text_detect_from_bytes(const uint8_t *data, size_t size);
