@@ -29,6 +29,7 @@
 #include "input.h"
 #include "memory.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -425,6 +426,37 @@ static void shangrlia_draw_text(const char *text)
 	const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
 	uint16_t x = mem_get_sysvar16(mes_sysvar16_text_cursor_x);
 	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+
+	char *translated = retrom_text_hook_is_active()
+		? retrom_text_hook_translate_encoded(text)
+		: NULL;
+	if (translated) {
+		const char *p = translated;
+		while (*p) {
+			uint32_t cp = 0;
+			const char *next = ai5_utf8_next_cp(p, &cp);
+			if (next <= p) break;
+			p = next;
+			if (cp == '\r') continue;
+			if (cp == '\n') {
+				x = start_x;
+				y += line_space;
+				continue;
+			}
+			uint16_t this_char_space = ai5_unicode_is_zenkaku(cp) ? char_space : max(1, char_space / 2);
+			if (x + this_char_space > end_x + 1) {
+				x = start_x;
+				y += line_space;
+			}
+			gfx_text_draw_glyph(x, y, surface, cp);
+			x += this_char_space;
+		}
+		free(translated);
+		mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
+		mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+		return;
+	}
+
 	while (*text) {
 		int ch;
 		bool zenkaku = ai5_text_is_zenkaku((uint8_t)*text);

@@ -119,6 +119,7 @@ void gfx_zoom(int src_x, int src_y, int w, int h, unsigned src_i, unsigned dst_i
 		unsigned ms);
 
 // text.c
+void gfx_text_set_cjk_fallback(const char *path);
 void gfx_text_init(const char *font_path, int face);
 void gfx_text_set_colors(uint32_t bg, uint32_t fg);
 void gfx_text_get_colors(uint32_t *bg, uint32_t *fg);

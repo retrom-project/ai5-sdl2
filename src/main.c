@@ -44,6 +44,7 @@
 #include "input.h"
 #include "memory.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "vm.h"
 #ifdef __EMSCRIPTEN__
@@ -239,8 +240,12 @@ static int cfg_handler(void *user, const char *section, const char *name, const 
 	// [AI5SDL2]
 	} else if (MATCH("AI5SDL2", "FONT")) {
 		config->font_path = strdup(value);
+	} else if (MATCH("AI5SDL2", "CJKFONT")) {
+		config->cjk_font_path = strdup(value);
 	} else if (MATCH("AI5SDL2", "CODEPAGE")) {
 		config->codepage_path = strdup(value);
+	} else if (MATCH("AI5SDL2", "TEXTHOOK")) {
+		config->text_hook_path = strdup(value);
 	} else if (MATCH("AI5SDL2", "FONTFACE")) {
 		config->font_face = atoi(value);
 	} else if (MATCH("AI5SDL2", "TRANSITIONSPEED")) {
@@ -362,7 +367,9 @@ static void usage(void)
 	printf("    --controller-disable           Disable controller input\n");
 	printf("    --controller-ui                Use controller-friendly interface\n");
 	printf("    -d, --debug                    Start in the debugger REPL\n");
+	printf("    --cjk-font=<path>              Specify the host CJK fallback font\n");
 	printf("    --codepage=<path>              Load a 131072-byte BMP text codepage table\n");
+	printf("    --text-hook=<path>             Load an RTXTTHK1 binary translation table\n");
 	printf("    --font                         Specify the font\n");
 	printf("    --font-face=<n>                Specify the font face index\n");
 	printf("    --overlay-font=<path>          Specify an overlay font with built-in CJK fallback\n");
@@ -785,6 +792,7 @@ enum {
 	LOPT_CONTROLLER_DISABLE,
 	LOPT_CONTROLLER_UI,
 	LOPT_DEBUG,
+	LOPT_CJK_FONT,
 	LOPT_CODEPAGE,
 	LOPT_ENCODING,
 	LOPT_FONT,
@@ -795,6 +803,7 @@ enum {
 	LOPT_MSG_SKIP_DELAY,
 	LOPT_OVERLAY_FONT,
 	LOPT_SAVE_DIR,
+	LOPT_TEXT_HOOK,
 	LOPT_TEXTHOOK_CLIPBOARD,
 	LOPT_TEXTHOOK_STDOUT,
 	LOPT_TRANSITION_SPEED,
@@ -840,6 +849,7 @@ int main(int argc, char *argv[])
 			{ "controller-disable", no_argument, 0, LOPT_CONTROLLER_DISABLE },
 			{ "controller-ui", no_argument, 0, LOPT_CONTROLLER_UI },
 			{ "debug", no_argument, 0, LOPT_DEBUG },
+			{ "cjk-font", required_argument, 0, LOPT_CJK_FONT },
 			{ "codepage", required_argument, 0, LOPT_CODEPAGE },
 			{ "encoding", required_argument, 0, LOPT_ENCODING },
 			{ "font", required_argument, 0, LOPT_FONT },
@@ -849,6 +859,7 @@ int main(int argc, char *argv[])
 			{ "no-warp-mouse", no_argument, 0, LOPT_NO_WARP_MOUSE },
 			{ "overlay-font", required_argument, 0, LOPT_OVERLAY_FONT },
 			{ "save-dir", required_argument, 0, LOPT_SAVE_DIR },
+			{ "text-hook", required_argument, 0, LOPT_TEXT_HOOK },
 			{ "texthook-clipboard", no_argument, 0, LOPT_TEXTHOOK_CLIPBOARD },
 			{ "texthook-stdout", no_argument, 0, LOPT_TEXTHOOK_STDOUT },
 			{ "transition-speed", required_argument, 0, LOPT_TRANSITION_SPEED },
@@ -907,9 +918,17 @@ int main(int argc, char *argv[])
 			debug_on_error = true;
 			debug_on_F12 = true;
 			break;
+		case LOPT_CJK_FONT:
+			free(config.cjk_font_path);
+			config.cjk_font_path = strdup(optarg);
+			break;
 		case LOPT_CODEPAGE:
 			free(config.codepage_path);
 			config.codepage_path = strdup(optarg);
+			break;
+		case LOPT_TEXT_HOOK:
+			free(config.text_hook_path);
+			config.text_hook_path = strdup(optarg);
 			break;
 		case LOPT_ENCODING:
 			ai5_text_set_encoding(optarg);
@@ -1043,6 +1062,25 @@ int main(int argc, char *argv[])
 		if (!ai5_text_load_codepage_file(config.codepage_path))
 			sys_error("Failed to load text codepage \"%s\"", config.codepage_path);
 		NOTICE("Loaded text codepage: %s", config.codepage_path);
+	}
+	if (config.cjk_font_path) {
+		gfx_text_set_cjk_fallback(config.cjk_font_path);
+	}
+	const char *hook_path = config.text_hook_path;
+	if (!hook_path && file_exists("/retrom/text_hook.bin")) {
+		hook_path = "/retrom/text_hook.bin";
+	}
+	if (hook_path) {
+		if (retrom_text_hook_load_file(hook_path)) {
+			NOTICE("Loaded RTXTTHK1 translation table: %s (speakers=%zu, byId=%zu, byText=%zu, fontPriority=%d)",
+			       hook_path,
+			       retrom_text_hook_speaker_count(),
+			       retrom_text_hook_by_id_count(),
+			       retrom_text_hook_by_text_count(),
+			       retrom_text_hook_font_priority() ? 1 : 0);
+		} else {
+			WARNING("Failed to load RTXTTHK1 translation table \"%s\"", hook_path);
+		}
 	}
 	if (config.font_path && !file_exists(config.font_path)) {
 		sys_error("Font file not found: \"%s\"", config.font_path);

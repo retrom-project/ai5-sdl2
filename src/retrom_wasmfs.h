@@ -32,6 +32,8 @@ void *retrom_content_data_ptr(void);
 void retrom_content_add_file(const char *rel_path, uint32_t size_lo, uint32_t size_hi);
 void retrom_save_seed_file(const char *rel_path, const uint8_t *data, uint32_t len);
 void retrom_set_font_bytes(const uint8_t *data, uint32_t len);
+void retrom_set_text_hook_bytes(const uint8_t *data, uint32_t len);
+int retrom_text_hook_abi(void);
 
 /* Called from worker pthread */
 void retrom_wasmfs_init(void);

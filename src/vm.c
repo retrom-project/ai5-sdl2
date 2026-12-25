@@ -41,6 +41,7 @@
 #include "memory.h"
 #include "menu.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "texthook.h"
 #include "vm_private.h"
 #ifdef __EMSCRIPTEN__
@@ -497,8 +498,86 @@ bool char_is_closer(const char *_ch)
 
 bool han_line_breaks = false;
 
+void vm_draw_text_utf8(const char *utf8, unsigned mult)
+{
+	if (!utf8 || !*utf8)
+		return;
+	if (mult == 0)
+		mult = 1;
+	const uint16_t surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x);
+	const uint16_t end_x = mem_get_sysvar16(mes_sysvar16_text_end_x);
+	const uint16_t char_space = mem_get_sysvar16(mes_sysvar16_char_space);
+	const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
+	uint16_t x = mem_get_sysvar16(mes_sysvar16_text_cursor_x);
+	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+	uint16_t zen_space = char_space / mult;
+	if (zen_space == 0) zen_space = 1;
+	uint16_t han_space = char_space / (mult * 2);
+	if (han_space == 0) han_space = 1;
+	bool last_char_is_close = false;
+
+	const char *p = utf8;
+	while (*p) {
+		uint32_t cp = 0;
+		const char *next = ai5_utf8_next_cp(p, &cp);
+		if (next <= p)
+			break;
+		p = next;
+		if (cp == '\r')
+			continue;
+		if (cp == '\n') {
+			x = start_x;
+			y += line_space;
+			last_char_is_close = false;
+			continue;
+		}
+
+		bool zenkaku = ai5_unicode_is_zenkaku(cp);
+		uint16_t this_char_space = zenkaku ? zen_space : han_space;
+		uint16_t this_x = x;
+		bool did_wrap = false;
+		if (x + (han_line_breaks ? this_char_space : char_space) > end_x) {
+			x = start_x;
+			y += line_space;
+			did_wrap = true;
+		}
+
+		// opener at end of line: drop to next line
+		if (x + this_char_space * 2 > end_x && ai5_unicode_is_opener(cp)) {
+			x = start_x;
+			y += line_space;
+			did_wrap = true;
+		}
+
+		// closer at start of line after wrap: pull back to last column of previous line
+		if (did_wrap && x == start_x && !last_char_is_close && ai5_unicode_is_closer(cp) &&
+		    y >= line_space) {
+			x = this_x;
+			y -= line_space;
+			last_char_is_close = true;
+		} else {
+			last_char_is_close = false;
+		}
+
+		gfx_text_draw_glyph(x * mult, y, surface, cp);
+		x += this_char_space;
+	}
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+}
+
 void vm_draw_text(const char *text, unsigned mult)
 {
+	if (retrom_text_hook_is_active()) {
+		char *translated = retrom_text_hook_translate_encoded(text);
+		if (translated) {
+			vm_draw_text_utf8(translated, mult);
+			free(translated);
+			return;
+		}
+	}
+
 	const uint16_t surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
 	const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x);
 	const uint16_t end_x = mem_get_sysvar16(mes_sysvar16_text_end_x);

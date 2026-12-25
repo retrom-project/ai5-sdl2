@@ -32,6 +32,7 @@
 #include "memory.h"
 #include "popup_menu.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "texthook.h"
 #include "sys.h"
@@ -108,6 +109,37 @@ void shuusaku_draw_text(const char *_text)
 	const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
 	uint16_t x = mem_get_sysvar16(mes_sysvar16_text_cursor_x);
 	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+
+	char *translated = retrom_text_hook_is_active()
+		? retrom_text_hook_translate_encoded(_text)
+		: NULL;
+	if (translated) {
+		const char *p = translated;
+		while (*p) {
+			uint32_t cp = 0;
+			const char *next = ai5_utf8_next_cp(p, &cp);
+			if (next <= p) break;
+			p = next;
+			if (cp == '\r') continue;
+			// '％' (U+FF05) or '\n' = newline
+			if (cp == 0xFF05u || cp == '\n') {
+				x = start_x;
+				y += line_space;
+				continue;
+			}
+			uint16_t char_space = ai5_unicode_is_zenkaku(cp) ? 2 : 1;
+			if (x + char_space > end_x) {
+				x = start_x;
+				y += line_space;
+			}
+			gfx_text_draw_glyph(x * 8, y, surface, cp);
+			x += char_space;
+		}
+		free(translated);
+		mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
+		mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+		return;
+	}
 
 	while (*text) {
 		// '％' = newline

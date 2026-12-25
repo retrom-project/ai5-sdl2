@@ -139,6 +139,7 @@ void audio_init(void) {}
 void cursor_init(const char *exe_path) { (void)exe_path; }
 void gfx_init(const char *name) { (void)name; }
 void gfx_set_icon(void) {}
+void gfx_text_set_cjk_fallback(const char *path) { (void)path; }
 void gfx_text_init(const char *font_path, int face) { (void)font_path; (void)face; }
 void input_init(void) {}
 enum input_event_type parse_input_event_type(const char *str) { (void)str; return 0; }

@@ -330,27 +330,112 @@ size_t ai5_text_from_utf8_zenkaku(const char *utf8, uint8_t *dst, size_t max_cha
 	return written;
 }
 
+const char *ai5_utf8_next_cp(const char *str, uint32_t *out_cp)
+{
+	if (!str || !*str) {
+		*out_cp = 0;
+		return str;
+	}
+	const uint8_t *p = (const uint8_t *)str;
+	uint8_t b0 = p[0];
+	if (b0 < 0x80u) {
+		*out_cp = b0;
+		return str + 1;
+	}
+	if (b0 >= 0xC2u && b0 <= 0xDFu && (p[1] & 0xC0u) == 0x80u) {
+		*out_cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
+		return str + 2;
+	}
+	if ((b0 == 0xE0u && p[1] >= 0xA0u && p[1] <= 0xBFu && (p[2] & 0xC0u) == 0x80u) ||
+	    (((b0 >= 0xE1u && b0 <= 0xECu) || (b0 >= 0xEEu && b0 <= 0xEFu)) &&
+	     (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u) ||
+	    (b0 == 0xEDu && p[1] >= 0x80u && p[1] <= 0x9Fu && (p[2] & 0xC0u) == 0x80u)) {
+		*out_cp = ((uint32_t)(b0 & 0x0Fu) << 12) |
+		          ((uint32_t)(p[1] & 0x3Fu) << 6) |
+		          (uint32_t)(p[2] & 0x3Fu);
+		return str + 3;
+	}
+	if ((b0 == 0xF0u && p[1] >= 0x90u && p[1] <= 0xBFu &&
+	     (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) ||
+	    ((b0 >= 0xF1u && b0 <= 0xF3u) &&
+	     (p[1] & 0xC0u) == 0x80u && (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u) ||
+	    (b0 == 0xF4u && p[1] >= 0x80u && p[1] <= 0x8Fu &&
+	     (p[2] & 0xC0u) == 0x80u && (p[3] & 0xC0u) == 0x80u)) {
+		*out_cp = ((uint32_t)(b0 & 0x07u) << 18) |
+		          ((uint32_t)(p[1] & 0x3Fu) << 12) |
+		          ((uint32_t)(p[2] & 0x3Fu) << 6) |
+		          (uint32_t)(p[3] & 0x3Fu);
+		return str + 4;
+	}
+	*out_cp = 0xFFFDu;
+	return str + 1;
+}
+
+bool ai5_unicode_is_zenkaku(uint32_t cp)
+{
+	if (cp < 0x80u)
+		return false;
+	/* Halfwidth Katakana / Hangul / Symbols */
+	if ((cp >= 0xFF61u && cp <= 0xFFDCu) || (cp >= 0xFFE8u && cp <= 0xFFEEu))
+		return false;
+	return true;
+}
+
+bool ai5_unicode_is_opener(uint32_t cp)
+{
+	switch (cp) {
+	case 0x2018: /* ‘ */
+	case 0x201C: /* “ */
+	case 0x3008: /* 〈 */
+	case 0x300A: /* 《 */
+	case 0x300C: /* 「 */
+	case 0x300E: /* 『 */
+	case 0x3010: /* 【 */
+	case 0x3014: /* 〔 */
+	case 0xFF08: /* （ */
+	case 0xFF3B: /* ［ */
+	case 0xFF5B: /* ｛ */
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool ai5_unicode_is_closer(uint32_t cp)
+{
+	switch (cp) {
+	case 0x00B7: /* · */
+	case 0x2019: /* ’ */
+	case 0x201D: /* ” */
+	case 0x3001: /* 、 */
+	case 0x3002: /* 。 */
+	case 0x3009: /* 〉 */
+	case 0x300B: /* 》 */
+	case 0x300D: /* 」 */
+	case 0x300F: /* 』 */
+	case 0x3011: /* 】 */
+	case 0x3015: /* 〕 */
+	case 0x30FB: /* ・ */
+	case 0xFF01: /* ！ */
+	case 0xFF09: /* ） */
+	case 0xFF0C: /* ， */
+	case 0xFF1A: /* ： */
+	case 0xFF1B: /* ； */
+	case 0xFF1F: /* ？ */
+	case 0xFF3D: /* ］ */
+	case 0xFF5D: /* ｝ */
+		return true;
+	default:
+		return false;
+	}
+}
+
 bool ai5_text_is_opener(const char *s)
 {
 	if (codepage_loaded) {
 		int cp = 0;
 		ai5_text_char2unicode(s, &cp);
-		switch (cp) {
-		case 0x2018: /* ‘ */
-		case 0x201C: /* “ */
-		case 0x3008: /* 〈 */
-		case 0x300A: /* 《 */
-		case 0x300C: /* 「 */
-		case 0x300E: /* 『 */
-		case 0x3010: /* 【 */
-		case 0x3014: /* 〔 */
-		case 0xFF08: /* （ */
-		case 0xFF3B: /* ［ */
-		case 0xFF5B: /* ｛ */
-			return true;
-		default:
-			return false;
-		}
+		return cp > 0 && ai5_unicode_is_opener((uint32_t)cp);
 	}
 	const uint8_t *ch = (const uint8_t *)s;
 	if (active_encoding == AI5_ENC_GBK) {
@@ -378,30 +463,7 @@ bool ai5_text_is_closer(const char *s)
 	if (codepage_loaded) {
 		int cp = 0;
 		ai5_text_char2unicode(s, &cp);
-		switch (cp) {
-		case 0x2019: /* ’ */
-		case 0x201D: /* ” */
-		case 0x3001: /* 、 */
-		case 0x3002: /* 。 */
-		case 0x3009: /* 〉 */
-		case 0x300B: /* 》 */
-		case 0x300D: /* 」 */
-		case 0x300F: /* 』 */
-		case 0x3011: /* 】 */
-		case 0x3015: /* 〕 */
-		case 0x30FB: /* ・ */
-		case 0xFF01: /* ！ */
-		case 0xFF09: /* ） */
-		case 0xFF0C: /* ， */
-		case 0xFF1A: /* ： */
-		case 0xFF1B: /* ； */
-		case 0xFF1F: /* ？ */
-		case 0xFF3D: /* ］ */
-		case 0xFF5D: /* ｝ */
-			return true;
-		default:
-			return false;
-		}
+		return cp > 0 && ai5_unicode_is_closer((uint32_t)cp);
 	}
 	const uint8_t *ch = (const uint8_t *)s;
 	if (active_encoding == AI5_ENC_GBK) {

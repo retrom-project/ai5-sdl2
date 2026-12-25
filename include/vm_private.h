@@ -59,6 +59,7 @@ void vm_mesjmp_aiw(const char *name);
 void vm_load_data_file(const char *name, uint32_t offset);
 void vm_util_set_game(enum ai5_game_id game);
 void vm_draw_text(const char *text, unsigned mult);
+void vm_draw_text_utf8(const char *utf8, unsigned mult);
 
 extern bool han_line_breaks;
 

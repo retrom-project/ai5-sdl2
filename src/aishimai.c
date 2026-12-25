@@ -32,6 +32,7 @@
 #include "gfx_private.h"
 #include "input.h"
 #include "retrom_encoding.h"
+#include "retrom_text_hook.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
@@ -338,16 +339,133 @@ static void render_text_select(const char *txt)
 }
 
 /*
+ * Render UTF-8 text via scalable TTF (bypassing JP-only FONT.FNT/SELECT*.FNT
+ * bitmap fonts when font_priority is active or a translation is applied).
+ */
+static void render_text_ttf_bypass(const char *utf8, int char_h, unsigned surface,
+                                   bool separate_mask, bool redscale)
+{
+	const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x);
+	const uint16_t end_x = mem_get_sysvar16(mes_sysvar16_text_end_x);
+	const uint16_t char_space = mem_get_sysvar16(mes_sysvar16_char_space);
+	const uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
+	uint16_t x = mem_get_sysvar16(mes_sysvar16_text_cursor_x);
+	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+
+	unsigned saved_size = gfx.text.size;
+	int saved_weight = mem_get_sysvar16(mes_sysvar16_font_weight);
+	uint32_t saved_bg = 0, saved_fg = 0;
+	gfx_text_get_colors(&saved_bg, &saved_fg);
+
+	int target_size = char_h;
+	if (char_space > 0 && target_size > (int)char_space)
+		target_size = (int)char_space;
+	if (target_size < 12)
+		target_size = 16;
+
+	gfx_text_set_size(target_size, saved_weight);
+	uint32_t fg = redscale ? 0x0000ffu : 0xffffffu;
+	uint32_t bg = 0x000000u;
+
+	uint16_t zen_space = char_space ? char_space : (uint16_t)target_size;
+	uint16_t han_space = zen_space / 2;
+	if (han_space == 0) han_space = 1;
+	bool last_char_is_close = false;
+
+	const char *p = utf8;
+	while (*p) {
+		uint32_t cp = 0;
+		const char *next = ai5_utf8_next_cp(p, &cp);
+		if (next <= p) break;
+		p = next;
+		if (cp == '\r') continue;
+		if (cp == '\n') {
+			x = start_x;
+			y += line_space;
+			last_char_is_close = false;
+			continue;
+		}
+
+		uint16_t step = ai5_unicode_is_zenkaku(cp) ? zen_space : han_space;
+		bool did_wrap = false;
+		if (x + step > end_x) {
+			y += line_space;
+			x = start_x;
+			did_wrap = true;
+		}
+		if (x + step * 2 > end_x && ai5_unicode_is_opener(cp)) {
+			y += line_space;
+			x = start_x;
+			did_wrap = true;
+		}
+		if (did_wrap && x == start_x && !last_char_is_close &&
+		    ai5_unicode_is_closer(cp) && y >= line_space) {
+			y -= line_space;
+			x = end_x;
+			last_char_is_close = true;
+		} else {
+			last_char_is_close = false;
+		}
+
+		gfx_text_set_colors(bg, fg);
+		gfx_text_draw_glyph(x, y, surface, cp);
+		if (separate_mask) {
+			/* Surface 7 mask band at y + 256 uses blue channel (>15 => opaque). */
+			gfx_text_set_colors(0xffffffu, 0xffffffu);
+			gfx_text_draw_glyph(x, y + 256, surface, cp);
+		}
+		x += step;
+	}
+
+	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
+	mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+	gfx_text_set_colors(saved_bg, saved_fg);
+	if (saved_size > 0)
+		gfx_text_set_size((int)saved_size, saved_weight);
+	gfx_whole_surface_dirty(surface);
+}
+
+/*
  * Custom TXT function.
  */
 static void ai_shimai_TXT(const char *txt)
 {
-	if (mem_get_var4(2002) != 0) {
-		if (mem_get_var4(2002) < 4)
-			render_text_select(txt);
-		else {
-			vm_draw_text(txt, 1);
+	if (mem_get_var4(2002) >= 4) {
+		vm_draw_text(txt, 1);
+		return;
+	}
+
+	/* Under font_priority=true (or whenever a translation matches), bypass the
+	 * JP-only FONT.FNT/SELECT*.FNT bitmap fonts so Simplified Chinese renders
+	 * cleanly via the scalable FreeType/CJK font without tofu or missing glyphs. */
+	char *translated = retrom_text_hook_is_active()
+		? retrom_text_hook_translate_encoded(txt)
+		: NULL;
+	if (translated || retrom_text_hook_font_priority()) {
+		string fallback_utf8 = NULL;
+		const char *utf8 = translated;
+		if (!utf8) {
+			fallback_utf8 = ai5_text_to_utf8(txt, strlen(txt));
+			utf8 = fallback_utf8 ? fallback_utf8 : txt;
 		}
+		int sel = mem_get_var4(2002);
+		if (sel >= 1 && sel <= 3) {
+			int char_h = sel == 2 ? 49 : 47;
+			render_text_ttf_bypass(utf8, char_h,
+					mem_get_sysvar16(mes_sysvar16_dst_surface), false, false);
+		} else {
+			bool render_merged = mem_get_var4(2017) != 0;
+			bool render_redscale = mem_get_var4(2018) != 0;
+			unsigned surf = render_merged ? mem_get_sysvar16(mes_sysvar16_dst_surface) : 7;
+			render_text_ttf_bypass(utf8, 28, surf, !render_merged, render_redscale);
+		}
+		if (fallback_utf8) string_free(fallback_utf8);
+		free(translated);
+		return;
+	}
+
+	if (mem_get_var4(2002) != 0) {
+		render_text_select(txt);
 		return;
 	}
 

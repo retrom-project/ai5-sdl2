@@ -154,6 +154,7 @@ def build_input(name: str) -> bool:
             "cmake/",
             "platform/retrom/",
             "subprojects/libai5/",
+            "tests/",
             "tools/",
             ".github/rpg-runtime/",
         ))

@@ -28,6 +28,7 @@ test("synthetic C encoding codepage & INI/game detection regression suite compil
       "-Isubprojects/libai5/nulib/include",
       "tests/retrom_features_test.c",
       "src/retrom_encoding.c",
+      "src/retrom_text_hook.c",
       "src/ini.c",
       "subprojects/libai5/src/arc/open.c",
       "subprojects/libai5/src/game.c",

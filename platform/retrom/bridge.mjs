@@ -5,6 +5,7 @@ import {openAudio} from "./audio.mjs";
 import {createDialogController} from "./dialogs.mjs";
 import {prepareOverlayMount} from "./overlay.mjs";
 import {SaveStore} from "./save-store.mjs";
+import {AI5_TEXT_HOOK_MOUNT_PATH, normalizeTextHook} from "./text-hook.mjs";
 
 export const abi = "ai5-host-v1";
 
@@ -86,6 +87,8 @@ export async function create(options) {
   if (!wasmURL || !emscriptenJsURL || !fontURL) {
     throw new Error("AI5_CORE_ASSETS_MISSING");
   }
+
+  const textHookBytes = normalizeTextHook(options.textHook);
 
   const {mountedFiles, extraCliArgs} = prepareOverlayMount({
     files,
@@ -334,6 +337,9 @@ export async function create(options) {
   if (typeof engineProfile === "string" && engineProfile && engineProfile !== "auto") {
     cliArgs.push(`--game=${engineProfile}`);
   }
+  if (textHookBytes) {
+    cliArgs.push(`--text-hook=${AI5_TEXT_HOOK_MOUNT_PATH}`);
+  }
   cliArgs.push(...extraCliArgs);
   cliArgs.push("/game");
 
@@ -380,6 +386,13 @@ export async function create(options) {
         mod.HEAPU8.set(fontBytes, fontPtr);
         mod._retrom_set_font_bytes(fontPtr, fontBytes.byteLength);
         mod._free(fontPtr);
+
+        if (textHookBytes && typeof mod._retrom_set_text_hook_bytes === "function") {
+          const hookPtr = mod._malloc(textHookBytes.byteLength);
+          mod.HEAPU8.set(textHookBytes, hookPtr);
+          mod._retrom_set_text_hook_bytes(hookPtr, textHookBytes.byteLength);
+          mod._free(hookPtr);
+        }
 
         for (const entry of store.entries()) {
           const pathPtr = mod.stringToNewUTF8(entry.path);
