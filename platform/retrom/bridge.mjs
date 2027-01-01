@@ -3,6 +3,7 @@
 
 import {openAudio} from "./audio.mjs";
 import {createDialogController} from "./dialogs.mjs";
+import {createPthreadIoInputGuard} from "./io-guard.mjs";
 import {prepareOverlayMount} from "./overlay.mjs";
 import {SaveStore} from "./save-store.mjs";
 import {AI5_TEXT_HOOK_MOUNT_PATH, normalizeTextHook} from "./text-hook.mjs";
@@ -151,8 +152,14 @@ export async function create(options) {
     },
   );
 
+  const ioGuard = createPthreadIoInputGuard({
+    canvas,
+    doc,
+    isIpcBusy: () => Boolean(!stopped && mod && ipcPtr && Atomics.load(mod.HEAP32, ipcPtr >> 2) === 1),
+  });
+
   const syncDomMouse = (event) => {
-    if (stopped || !mod || typeof mod._retrom_set_dom_mouse_norm !== "function") return;
+    if (stopped || !mod || ioGuard.isBusy() || typeof mod._retrom_set_dom_mouse_norm !== "function") return;
     const rect = canvas.getBoundingClientRect();
     if (!rect || rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
@@ -173,7 +180,7 @@ export async function create(options) {
     gamepadRaf = 0;
     if (stopped) return;
     if (mod && !paused && typeof mod._retrom_set_gamepad_mask === "function") {
-      mod._retrom_set_gamepad_mask(readStandardGamepadMask());
+      mod._retrom_set_gamepad_mask(ioGuard.filterGamepadMask(readStandardGamepadMask()));
     }
     if (typeof globalThis.requestAnimationFrame === "function") {
       gamepadRaf = globalThis.requestAnimationFrame(pollGamepad);
@@ -224,17 +231,21 @@ export async function create(options) {
         finishContentRead(2, result.byteLength);
         return;
       }
+      const endRead = ioGuard.beginRead();
       Promise.resolve(result).then(
         (bytes) => {
           if (stopped || !mod) {
             finishContentRead(-2, 0);
+            endRead();
             return;
           }
           mod.HEAPU8.set(bytes, dataPtr);
           finishContentRead(2, bytes.byteLength);
+          endRead();
         },
         () => {
           finishContentRead(-1, 0);
+          endRead();
         },
       );
     } catch {
@@ -244,6 +255,7 @@ export async function create(options) {
 
   const close = () => (closing ??= (async () => {
     stopped = true;
+    ioGuard.dispose();
     if (gamepadRaf && typeof globalThis.cancelAnimationFrame === "function") {
       globalThis.cancelAnimationFrame(gamepadRaf);
       gamepadRaf = 0;
